@@ -14,6 +14,11 @@ class QwenEngine : AutoCloseable {
         val instruction: String? = null,
         val speaker: String? = null,
         val maxAudioTokens: Int = 512,
+        val temperature: Float = 0.9f,
+        val topP: Float = 1.0f,
+        val topK: Int = 50,
+        val repetitionPenalty: Float = 1.05f,
+        val seed: Long = -1L,
     )
 
     class NativeResult(
@@ -61,6 +66,16 @@ class QwenEngine : AutoCloseable {
         params: NativeParams = NativeParams(),
     ): NativeResult =
         nativeSynthesize(nativePtr, text, referenceWav, speakerEmbeddingPath, params)
+
+    fun extractIclPrompt(wav: String, transcript: String, output: String): Boolean =
+        nativeExtractIclPrompt(nativePtr, wav, transcript, output)
+
+    fun synthesizeIcl(text: String, prompt: String, params: NativeParams): NativeResult =
+        nativeSynthesizeWithIclPrompt(nativePtr, text, prompt, params)
+            ?: error("Native ICL returned no result")
+
+    private external fun nativeExtractIclPrompt(ptr: Long, wav: String, transcript: String, output: String): Boolean
+    private external fun nativeSynthesizeWithIclPrompt(ptr: Long, text: String, prompt: String, params: NativeParams): NativeResult?
 
     fun getLastError(): String? = nativeGetLastError(nativePtr)
 

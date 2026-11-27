@@ -205,6 +205,16 @@ private object QwenModel {
 }
 
 data class QwenTtsUiState(
+    val iclWav: String? = null,
+    val iclText: String = "",
+    val useIcl: Boolean = false,
+    val samplingProfile: String = "D1",
+    val temperatureText: String = "1.10",
+    val topKText: String = "50",
+    val topPText: String = "1.0",
+    val repetitionText: String = "1.05",
+    val seedText: String = "20261124",
+    val audioTokensText: String = "8192",
     val text: String = "Hello World from Qwen3 TTS running on Android on-device!",
     val selectedModelId: String = QwenModel.defaultVariant.id,
     val selectedBackendId: String = defaultBackendOption.id,
@@ -274,6 +284,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val threads = preferredCpuThreadCount()
         _uiState.update { it.copy(selectedCpuThreads = threads, cpuThreads = threads) }
         refreshModelState()
+    }
+
+    fun importIclFile(uri: Uri, transcript: Boolean) {
+        if (_uiState.value.busy) return
+        startBusy(status = "Importing reference")
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: error("Cannot open selected file")
+                    input.use { stream ->
+                        if (transcript) {
+                            val bytes = stream.readNBytes(65537)
+                            require(bytes.size <= 65536) { "Reference text exceeds 64 KB" }
+                            val value = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").trim()
+                            require(value.isNotBlank()) { "Empty reference transcript" }
+                            value
+                        } else {
+                            val dir = File(getApplication<Application>().filesDir, "a1-reference").apply { mkdirs() }
+                            val temp = File.createTempFile("ref-", ".wav", dir)
+                            try {
+                                temp.outputStream().use { out ->
+                                    val buffer = ByteArray(65536)
+                                    var total = 0L
+                                    while (true) {
+                                        val count = stream.read(buffer)
+                                        if (count < 0) break
+                                        total += count
+                                        require(total <= 64L * 1024 * 1024) { "Reference WAV exceeds 64 MB" }
+                                        out.write(buffer, 0, count)
+                                    }
+                                }
+                                require(temp.length() >= 44) { "Invalid WAV" }
+                                val header = temp.inputStream().use { it.readNBytes(12) }
+                                require(String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+                                    String(header, 8, 4, Charsets.US_ASCII) == "WAVE") { "Select a RIFF WAV file" }
+                                temp.absolutePath
+                            } catch (e: Throwable) { temp.delete(); throw e }
+                        }
+                    }
+                }
+            }
+            stopBusyTicker()
+            result.fold(onSuccess = { value ->
+                if (!transcript) _uiState.value.iclWav?.let { File(it).delete() }
+                _uiState.update { old ->
+                    if (transcript) old.copy(iclText = value, busy = false, status = "Reference transcript imported", error = null)
+                    else old.copy(iclWav = value, busy = false, status = "Reference WAV imported", error = null)
+                }
+            }, onFailure = { e -> _uiState.update { it.copy(busy = false, error = e.message, status = "Import failed") } })
+        }
+    }
+
+    fun setIcl(enabled: Boolean) { if (!_uiState.value.busy) _uiState.update { it.copy(useIcl = enabled) } }
+    fun setIclText(value: String) { if (!_uiState.value.busy) _uiState.update { it.copy(iclText = value) } }
+    fun setProfile(value: String) {
+        if (_uiState.value.busy) return
+        _uiState.update {
+            when (value) {
+                "D1" -> it.copy(samplingProfile = value, temperatureText = "1.10", topKText = "50", topPText = "1.0", repetitionText = "1.05", audioTokensText = "8192")
+                "D4" -> it.copy(samplingProfile = value, temperatureText = "1.05", topKText = "50", topPText = "1.0", repetitionText = "1.00", audioTokensText = "8192")
+                else -> it.copy(samplingProfile = "CUSTOM")
+            }
+        }
+    }
+    fun setSampling(key: String, value: String) {
+        if (_uiState.value.busy) return
+        _uiState.update {
+            when(key) {
+                "temperature" -> it.copy(temperatureText = value, samplingProfile = "CUSTOM")
+                "top_k" -> it.copy(topKText = value, samplingProfile = "CUSTOM")
+                "top_p" -> it.copy(topPText = value, samplingProfile = "CUSTOM")
+                "repetition_penalty" -> it.copy(repetitionText = value, samplingProfile = "CUSTOM")
+                "seed" -> it.copy(seedText = value)
+                "max_audio_tokens" -> it.copy(audioTokensText = value, samplingProfile = "CUSTOM")
+                else -> it
+            }
+        }
+    }
+
+    private fun samplingParams(state: QwenTtsUiState): QwenEngine.NativeParams {
+        val temperature = state.temperatureText.toFloatOrNull() ?: error("Invalid temperature")
+        val topP = state.topPText.toFloatOrNull() ?: error("Invalid top_p")
+        val topK = state.topKText.toIntOrNull() ?: error("Invalid top_k")
+        val repetition = state.repetitionText.toFloatOrNull() ?: error("Invalid repetition penalty")
+        val seed = state.seedText.toLongOrNull() ?: error("Invalid seed")
+        val tokens = state.audioTokensText.toIntOrNull() ?: error("Invalid max_audio_tokens")
+        require(temperature in 0f..2f && topP > 0f && topP <= 1f && topK in 0..2048 &&
+            repetition in 0.1f..3f && seed in -1L..2147483647L && tokens in 1..8192) { "Sampling parameter outside supported test range" }
+        return QwenEngine.NativeParams(languageId = state.selectedLanguageId, maxAudioTokens = tokens,
+            temperature = temperature, topP = topP, topK = topK, repetitionPenalty = repetition, seed = seed)
+    }
+
+    private fun iclPrompt(native: QwenEngine, state: QwenTtsUiState, variant: ModelVariant): File {
+        val wav = File(state.iclWav ?: error("Import reference WAV first"))
+        require(wav.isFile && state.iclText.isNotBlank()) { "ICL requires reference WAV and matching transcript" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        wav.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
+        }
+        digest.update(0.toByte())
+        digest.update(state.iclText.trim().toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update((variant.talkerName + ":4562731:a1").toByteArray(Charsets.UTF_8))
+        val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        val dir = File(getApplication<Application>().filesDir, "a1-prompts").apply { mkdirs() }
+        val prompt = File(dir, "$key.json")
+        if (prompt.isFile && prompt.length() > 0) return prompt
+        val temp = File(dir, "$key.tmp.json")
+        try {
+            if (!native.extractIclPrompt(wav.absolutePath, state.iclText.trim(), temp.absolutePath))
+                error(native.getLastError() ?: "ICL extraction failed")
+            require(temp.isFile && temp.length() > 0 && temp.renameTo(prompt)) { "Could not save ICL prompt" }
+            return prompt
+        } finally { temp.delete() }
     }
 
     fun updateText(value: String) {
@@ -417,8 +543,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun synthesize() {
-        val text = _uiState.value.text.trim()
-        if (text.isEmpty() || _uiState.value.busy) return
+        val request = _uiState.value
+        val text = request.text.trim()
+        if (text.isEmpty() || request.busy) return
         viewModelScope.launch {
             val variant = selectedVariant()
             val selectedVoice = _uiState.value.selectedVoiceId?.let { id -> voices.value.firstOrNull { it.voiceId == id } }
@@ -439,11 +566,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     try {
-                        native.synthesize(
-                            text = text,
-                            speakerEmbeddingPath = selectedVoice?.speakerEmbeddingPath,
-                            params = QwenEngine.NativeParams(languageId = _uiState.value.selectedLanguageId),
-                        )
+                        val params = samplingParams(request)
+                        if (request.useIcl) {
+                            _uiState.update { it.copy(status = "Preparing full ICL prompt") }
+                            val prompt = iclPrompt(native, request, variant)
+                            native.synthesizeIcl(text, prompt.absolutePath, params)
+                        } else {
+                            native.synthesize(text = text, speakerEmbeddingPath = selectedVoice?.speakerEmbeddingPath, params = params)
+                        }
                     } finally {
                         _uiState.update {
                             it.copy(activeBackendName = native.getActiveBackendName()?.takeIf { name -> name.isNotBlank() })
@@ -470,7 +600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     generatedAudio = nativeResult.audio
                     val sampleRate = nativeResult.sampleRate.takeIf { it > 0 } ?: 24_000
-                    val voiceName = selectedVoice?.name ?: "Default Voice"
+                    val voiceName = if (request.useIcl) "Full ICL / " + request.samplingProfile else selectedVoice?.name ?: "Default Voice"
                     persistGeneratedAudio(text, nativeResult.audio, sampleRate, voiceName, selectedVoice?.voiceId, nativeResult.timeMs)
                     _uiState.update {
                         it.copy(
@@ -1091,6 +1221,8 @@ private fun StudioScreen(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsState()
     val voices by viewModel.voices.collectAsState()
     var showVoicePicker by remember { mutableStateOf(false) }
+    val wavPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { viewModel.importIclFile(it, false) } }
+    val txtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { viewModel.importIclFile(it, true) } }
     val selectedVoiceName = voices.firstOrNull { it.voiceId == state.selectedVoiceId }?.name ?: "Default Voice"
 
     if (showVoicePicker) {
@@ -1125,6 +1257,32 @@ private fun StudioScreen(viewModel: MainViewModel) {
                 onVoicePickerClick = { if (!state.busy) showVoicePicker = true },
                 onLanguageChange = viewModel::updateLanguage,
             )
+            ElevatedCard {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("VoiceStudio A1 / Full ICL", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !state.useIcl, onClick = { viewModel.setIcl(false) }, enabled = !state.busy, label = { Text("Default / embedding") })
+                        FilterChip(selected = state.useIcl, onClick = { viewModel.setIcl(true) }, enabled = !state.busy, label = { Text("Full ICL") })
+                    }
+                    if (state.useIcl) {
+                        OutlinedButton(onClick = { wavPicker.launch(arrayOf("audio/*", "application/octet-stream")) }, enabled = !state.busy) { Text(if (state.iclWav == null) "Import WAV" else "Replace WAV (imported)") }
+                        OutlinedButton(onClick = { txtPicker.launch(arrayOf("text/*", "application/octet-stream")) }, enabled = !state.busy) { Text("Import reference TXT") }
+                        OutlinedTextField(value = state.iclText, onValueChange = viewModel::setIclText, enabled = !state.busy, modifier = Modifier.fillMaxWidth(), label = { Text("Exact reference transcript") })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("D1", "D4", "CUSTOM").forEach { profile ->
+                            FilterChip(selected = state.samplingProfile == profile, onClick = { viewModel.setProfile(profile) }, enabled = !state.busy, label = { Text(profile) })
+                        }
+                    }
+                    listOf("temperature" to state.temperatureText, "top_k" to state.topKText,
+                        "top_p" to state.topPText, "repetition_penalty" to state.repetitionText,
+                        "seed" to state.seedText, "max_audio_tokens" to state.audioTokensText).forEach { (key, value) ->
+                        OutlinedTextField(value = value, onValueChange = { viewModel.setSampling(key, it) }, enabled = !state.busy,
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(key) })
+                    }
+                    Text("Buffered C++ synthesis. Temperature 0 = greedy. Audio token limit is not PyTorch max_new_tokens. Presets are experimental mappings.")
+                }
+            }
             if ((state.busy && !state.downloading) || state.sampleCount > 0) {
                 ResultPanel(
                     state = state,

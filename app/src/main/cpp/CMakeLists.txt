@@ -131,7 +131,7 @@ add_library(qwen3_tts STATIC
     "${QWEN3_TTS_ROOT}/src/pipeline/pipeline_runtime.cpp"
     "${QWEN3_TTS_ROOT}/src/pipeline/pipeline_synthesize.cpp"
     "${QWEN3_TTS_ROOT}/src/qwen3_tts.cpp"
-    "${QWEN3_TTS_ROOT}/src/qwen3_tts_c.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/qwen3_tts_c.cpp"
 )
 target_include_directories(qwen3_tts PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
 target_link_libraries(qwen3_tts PUBLIC
@@ -145,7 +145,7 @@ target_link_libraries(qwen3_tts PUBLIC
 target_compile_definitions(qwen3_tts PRIVATE QWEN3_TTS_EXPORT)
 
 add_library(qwen3_tts_jni SHARED
-    "${QWEN3_TTS_ROOT}/src/qwen3_tts_jni.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/qwen3_tts_jni.cpp"
 )
 target_include_directories(qwen3_tts_jni PRIVATE "${QWEN3_TTS_ROOT}/src")
 target_compile_definitions(qwen3_tts_jni PRIVATE QWEN3_TTS_STATIC)

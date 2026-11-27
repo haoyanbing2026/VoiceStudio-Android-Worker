@@ -1,0 +1,2 @@
+# A1 experimental build
+Pinned C++ submodule 4562731. Local C API and JNI copies extend sampling and seed; upstream license retained. Full ICL uses native prompt extraction and synthesis; private local cache keyed by WAV/transcript/model name. No Manager integration, no GPU, no guarantee of identical PyTorch sampling. D1/D4 experimental presets. Separate app ID, debug signing; original app stays installed, model must be downloaded separately. No personal recordings should be committed. Build and device validation pending.
