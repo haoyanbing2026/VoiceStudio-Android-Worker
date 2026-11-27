@@ -76,7 +76,7 @@ add_library(tts_transformer STATIC
     "${QWEN3_TTS_ROOT}/src/tts_transformer.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_cache.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_debug.cpp"
-    "${QWEN3_TTS_ROOT}/src/transformer/transformer_embeddings.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_embeddings.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_graph_code_pred.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_graph_talker.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_loader.cpp"
@@ -88,6 +88,10 @@ add_library(tts_transformer STATIC
     "${QWEN3_TTS_ROOT}/src/coreml_code_predictor_stub.cpp"
 )
 target_include_directories(tts_transformer PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
+option(VOICESTUDIO_A2_NON_STREAMING_ICL "Use upstream non-streaming Full ICL prefill" ON)
+if (VOICESTUDIO_A2_NON_STREAMING_ICL)
+    target_compile_definitions(tts_transformer PRIVATE VOICESTUDIO_A2_NON_STREAMING_ICL)
+endif()
 qwen3_link_ggml(tts_transformer)
 target_link_libraries(tts_transformer PUBLIC Threads::Threads)
 
