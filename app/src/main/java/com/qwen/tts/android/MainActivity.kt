@@ -566,7 +566,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     try {
-                        val params = samplingParams(request)
+                        val requestedParams = samplingParams(request)
+                        // 12 Hz codec: generous 1 second per Unicode code point + 15 seconds.
+                        // The user ceiling remains authoritative; this is a separate safety ceiling.
+                        val characterCount = text.codePointCount(0, text.length)
+                        val safetyFrames = ((characterCount.toLong() + 15L) * 12L)
+                            .coerceIn(360L, 8192L).toInt()
+                        val params = requestedParams.copy(
+                            maxAudioTokens = minOf(requestedParams.maxAudioTokens, safetyFrames)
+                        )
+                        android.util.Log.i("VoiceStudioA2",
+                            "languageId=${params.languageId} chars=$characterCount requestedFrames=${requestedParams.maxAudioTokens} effectiveFrames=${params.maxAudioTokens}")
                         if (request.useIcl) {
                             _uiState.update { it.copy(status = "Preparing full ICL prompt") }
                             val prompt = iclPrompt(native, request, variant)
@@ -598,8 +608,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@fold
                     }
 
-                    generatedAudio = nativeResult.audio
                     val sampleRate = nativeResult.sampleRate.takeIf { it > 0 } ?: 24_000
+                    val maxSeconds = maxOf(30L, text.codePointCount(0, text.length).toLong() + 15L)
+                    if (nativeResult.audio.size.toLong() > maxSeconds * sampleRate.toLong()) {
+                        _uiState.update { it.copy(busy = false, status = "Synthesis failed",
+                            error = "A2: generated audio exceeds duration safety limit") }
+                        return@fold
+                    }
+                    generatedAudio = nativeResult.audio
                     val voiceName = if (request.useIcl) "Full ICL / " + request.samplingProfile else selectedVoice?.name ?: "Default Voice"
                     persistGeneratedAudio(text, nativeResult.audio, sampleRate, voiceName, selectedVoice?.voiceId, nativeResult.timeMs)
                     _uiState.update {
