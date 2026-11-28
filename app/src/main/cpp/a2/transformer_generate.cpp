@@ -176,6 +176,18 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                                                         {(int64_t) cfg.codec_vocab_size});
         }
 
+        // A2 language/EOS diagnostic: inspect post-rule logits without changing sampling.
+        if (frame < 3 || frame % 25 == 0) {
+            const float eos_logit = logits[cfg.codec_eos_id];
+            int eos_rank = 1;
+            for (int32_t i = 0; i < cfg.codec_vocab_size; ++i) {
+                if (logits[i] > eos_logit) ++eos_rank;
+            }
+            const int32_t best = transformer_argmax(logits.data(), cfg.codec_vocab_size);
+            fprintf(stderr, "[A2-EOS] lang=%d frame=%d eos_logit=%.6f rank=%d best=%d best_logit=%.6f\n",
+                    language_id, frame, eos_logit, eos_rank, best, logits[best]);
+        }
+
         int32_t next_token;
         if (temperature <= 0.0f) {
             next_token = transformer_argmax(logits.data(), cfg.codec_vocab_size);
