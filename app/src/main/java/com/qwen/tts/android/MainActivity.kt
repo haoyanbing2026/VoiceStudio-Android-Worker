@@ -715,7 +715,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun iclPrompt(native: QwenEngine, state: QwenTtsUiState, variant: ModelVariant): File {
+    private fun iclPrompt(native: QwenEngine, state: QwenTtsUiState, variant: ModelVariant, metrics: org.json.JSONObject): File {
+        val keyStart = SystemClock.elapsedRealtime()
         val wav = File(state.iclWav ?: error("Import reference WAV first"))
         require(wav.isFile && state.iclText.isNotBlank()) { "ICL requires reference WAV and matching transcript" }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -738,11 +739,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val dir = File(getApplication<Application>().filesDir, "a1-prompts").apply { mkdirs() }
         val prompt = File(dir, "$key.json")
-        if (prompt.isFile && prompt.length() > 0) return prompt
+        metrics.put("cache_key_ms", SystemClock.elapsedRealtime() - keyStart)
+        val hit = prompt.isFile && prompt.length() > 0
+        metrics.put("cache_hit", hit)
+        if (hit) return prompt
         val temp = File(dir, "$key.tmp.json")
         try {
+            val extractStart = SystemClock.elapsedRealtime()
             if (!native.extractIclPrompt(wav.absolutePath, state.iclText.trim(), temp.absolutePath))
                 error(native.getLastError() ?: "ICL extraction failed")
+            metrics.put("reference_extract_ms", SystemClock.elapsedRealtime() - extractStart)
             require(temp.isFile && temp.length() > 0 && temp.renameTo(prompt)) { "Could not save ICL prompt" }
             return prompt
         } finally { temp.delete() }
@@ -933,19 +939,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "languageId=${params.languageId} chars=$characterCount requestedFrames=${requestedParams.maxAudioTokens} effectiveFrames=${params.maxAudioTokens}")
                         if (request.useIcl) {
                             _uiState.update { it.copy(status = "Preparing full ICL prompt") }
-                            val prompt = iclPrompt(native, request, variant)
+                            val preparation = org.json.JSONObject()
+                            val prepStart = SystemClock.elapsedRealtime()
+                            val prompt = iclPrompt(native, request, variant, preparation)
+                            preparation.put("prompt_prepare_ms", SystemClock.elapsedRealtime() - prepStart)
+                            val auditStart = SystemClock.elapsedRealtime()
                             val audit = runCatching {
                                 captureIclAudit(prompt, File(request.iclWav!!), params)
                             }.getOrElse {
                                 org.json.JSONObject().put("capture_error", it.message ?: "Unknown diagnostic error")
                             }
+                            audit.put("prompt_preparation", preparation)
+                            audit.put("audit_capture_ms", SystemClock.elapsedRealtime() - auditStart)
                             audit.put("attempt_id", java.util.UUID.randomUUID().toString())
                             audit.put("status", "running")
                             audit.put("text_sha256", java.security.MessageDigest.getInstance("SHA-256")
                                 .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) })
                             saveIclAudit(audit)
                             try {
+                                val nativeStart = SystemClock.elapsedRealtime()
                                 val outcome = native.synthesizeIcl(text, prompt.absolutePath, params)
+                                audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
+                                audit.put("tokenize_ms", outcome.tokenizeMs)
+                                audit.put("encode_ms", outcome.encodeMs)
+                                audit.put("generate_ms", outcome.generateMs)
                                 runCatching {
                                     audit.put("status", if (outcome.success && outcome.audio != null) "native_success" else "native_failure")
                                     audit.put("error", outcome.errorMsg ?: org.json.JSONObject.NULL)
