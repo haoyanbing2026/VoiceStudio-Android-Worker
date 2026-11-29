@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <unistd.h>
 #include <vector>
 
 namespace qwen3_tts {
@@ -1561,6 +1562,18 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
                 return result;
             }
         }
+        auto stage = [&](const char * name, int32_t frame) {
+            if (!checkpoint || !checkpoint[0]) return;
+            const std::string log = std::string(checkpoint) + ".stages";
+            FILE * f = fopen(log.c_str(), "a");
+            if (f) {
+                fprintf(f, "%lld %s %d\n", (long long)get_time_ms(), name, frame);
+                fflush(f);
+                fsync(fileno(f));
+                fclose(f);
+            }
+        };
+        stage("CODEC_SAVED", decoder_frames);
         // Bound hybrid graph size. Keep 48 frames of causal context and trim
         // by the exact codec hop, never by a proportional sample estimate.
         constexpr int32_t chunk_frames = 32;
@@ -1570,6 +1583,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
             const int32_t left = std::max<int32_t>(0, begin - context_frames);
             const int32_t end = std::min<int32_t>(decoder_frames, begin + chunk_frames);
             std::vector<float> decoded;
+            stage("DECODE_BEGIN", begin);
             if (!self.audio_decoder_.decode(decoder_code_data + (size_t)left * n_codebooks,
                                             end - left, decoded)) {
                 result.error_msg = "Hybrid chunk decode failed: " + self.audio_decoder_.get_error();
@@ -1583,6 +1597,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
             const size_t drop = (size_t)(begin - left) * qwen3_tts_codec_hop_length;
             result.audio.insert(result.audio.end(), decoded.begin() + drop, decoded.end());
             self.audio_decoder_.clear_decode_cache();
+            stage("DECODE_END", end);
         }
     } else if (!self.audio_decoder_.decode(decoder_code_data, decoder_frames, result.audio)) {
         result.error_msg = "Failed to decode speech codes: " + self.audio_decoder_.get_error();
