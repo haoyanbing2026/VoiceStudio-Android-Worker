@@ -1543,7 +1543,31 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         }
     }
 
-    if (!self.audio_decoder_.decode(decoder_code_data, decoder_frames, result.audio)) {
+    if (get_backend_preference() == backend_preference::auto_select) {
+        // Bound hybrid graph size. Keep 48 frames of causal context and trim
+        // by the exact codec hop, never by a proportional sample estimate.
+        constexpr int32_t chunk_frames = 32;
+        constexpr int32_t context_frames = 48;
+        result.audio.clear();
+        for (int32_t begin = 0; begin < decoder_frames; begin += chunk_frames) {
+            const int32_t left = std::max<int32_t>(0, begin - context_frames);
+            const int32_t end = std::min<int32_t>(decoder_frames, begin + chunk_frames);
+            std::vector<float> decoded;
+            if (!self.audio_decoder_.decode(decoder_code_data + (size_t)left * n_codebooks,
+                                            end - left, decoded)) {
+                result.error_msg = "Hybrid chunk decode failed: " + self.audio_decoder_.get_error();
+                return result;
+            }
+            const size_t expected = (size_t)(end - left) * qwen3_tts_codec_hop_length;
+            if (decoded.size() != expected) {
+                result.error_msg = "Hybrid chunk sample count mismatch";
+                return result;
+            }
+            const size_t drop = (size_t)(begin - left) * qwen3_tts_codec_hop_length;
+            result.audio.insert(result.audio.end(), decoded.begin() + drop, decoded.end());
+            self.audio_decoder_.clear_decode_cache();
+        }
+    } else if (!self.audio_decoder_.decode(decoder_code_data, decoder_frames, result.audio)) {
         result.error_msg = "Failed to decode speech codes: " + self.audio_decoder_.get_error();
         return result;
     }
@@ -1554,8 +1578,8 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
     result.t_decode_graph_compute_ms = decoder_timing.graph_compute_ms;
     result.t_decode_output_read_ms = decoder_timing.output_read_ms;
     result.decode_graph_rebuilt = decoder_timing.graph_rebuilt;
-    result.decode_frames = decoder_timing.n_frames;
-    result.decode_samples = decoder_timing.n_samples;
+    result.decode_frames = decoder_frames;
+    result.decode_samples = (int64_t) result.audio.size();
     if (reference_context_frames > 0) {
         const int64_t cut = (int64_t) reference_context_frames *
             (int64_t) qwen3_tts_codec_hop_length;
