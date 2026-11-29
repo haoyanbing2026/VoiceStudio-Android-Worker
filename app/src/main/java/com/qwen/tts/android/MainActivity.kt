@@ -971,6 +971,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         report.put("codec_checkpoint_bytes", File(path).length())
                         report.put("codec_checkpoint_stages", runCatching { File(path + ".stages").readText() }.getOrDefault(""))
                     }
+                    readIclAudit()?.optString("native_trace_path")?.takeIf { it.isNotBlank() }?.let { path ->
+                        report.put("native_transformer_stages", runCatching { File(path).readText() }.getOrDefault(""))
+                    }
                     report.put("inference_journal", runCatching { inferenceJournal.readText() }.getOrDefault(""))
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
                         runCatching {
@@ -979,7 +982,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             am.getHistoricalProcessExitReasons(null, 0, 5).forEach { exit ->
                                 exits.put(org.json.JSONObject().put("timestamp", exit.timestamp)
                                     .put("reason", exit.reason).put("status", exit.status)
-                                    .put("description", exit.description).put("pss_kb", exit.pss).put("rss_kb", exit.rss))
+                                    .put("description", exit.description).put("pss_kb", exit.pss).put("rss_kb", exit.rss)
+                                    .put("native_trace_base64", if (exit.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                                        runCatching { exit.traceInputStream?.use { input ->
+                                            val bytes = ByteArray(262144)
+                                            var used = 0
+                                            while (used < bytes.size) {
+                                                val n = input.read(bytes, used, bytes.size - used)
+                                                if (n <= 0) break
+                                                used += n
+                                            }
+                                            android.util.Base64.encodeToString(bytes, 0, used, android.util.Base64.NO_WRAP)
+                                        } }.getOrNull() ?: ""
+                                    } else ""))
                             }
                             report.put("process_exit_history", exits)
                         }
@@ -1283,6 +1298,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 journalInference("NATIVE_BEGIN language=${params.languageId} limit=${params.maxAudioTokens}")
                                 val checkpoint = File(prompt.parentFile, "hybrid-${audit.getString("attempt_id")}.codec")
                                 val hybrid = _uiState.value.selectedBackendId == "hybrid"
+                                val nativeTrace = File(prompt.parentFile, "native-${audit.getString("attempt_id")}.stages")
+                                audit.put("native_trace_path", nativeTrace.absolutePath)
+                                saveIclAudit(audit)
+                                android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", nativeTrace.absolutePath, true)
                                 if (hybrid) {
                                     audit.put("codec_checkpoint_path", checkpoint.absolutePath)
                                     audit.put("recovery_text", text)
@@ -1297,8 +1316,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 } finally {
                                     if (hybrid) {
                                         android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
-                                        android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                                     }
+                                    android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                                 }
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
