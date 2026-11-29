@@ -1516,7 +1516,11 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         return result;
     }
 
-    if (self.low_mem_mode_) {
+    // On mobile Vulkan, avoid retaining the Talker weights and KV cache
+    // alongside the full-sequence vocoder graph.
+    const bool release_between_stages = self.low_mem_mode_ ||
+        get_backend_preference() == backend_preference::cuda;
+    if (release_between_stages) {
         self.transformer_.unload_model();
         self.transformer_loaded_ = false;
         sample_memory("synth/after-transformer-unload");
@@ -1666,13 +1670,12 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
     result.t_decode_ms = get_time_ms() - t_decode_start;
     sample_memory("synth/after-decode");
 
-    if (self.low_mem_mode_) {
+    result.sample_rate = self.audio_decoder_.get_config().sample_rate;
+    if (release_between_stages) {
         self.audio_decoder_.unload_model();
         self.decoder_loaded_ = false;
         sample_memory("synth/after-vocoder-unload");
     }
-
-    result.sample_rate = self.audio_decoder_.get_config().sample_rate;
     result.success = true;
     result.t_total_ms = get_time_ms() - t_total_start;
     sample_memory("synth/end");
