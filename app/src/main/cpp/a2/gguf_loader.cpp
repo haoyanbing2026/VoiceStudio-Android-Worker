@@ -84,13 +84,24 @@ ggml_backend_t init_preferred_backend(const char * component_name, std::string *
     if (error_msg) error_msg->clear();
 
     auto & shared = get_shared_backend_state();
+    // Android hybrid mode: auto_select keeps generation on CPU and isolates the decoder.
+#ifdef QWEN3_TTS_VULKAN_ENABLED
+    if (shared.preference == backend_preference::auto_select && component_name &&
+        std::strcmp(component_name, "AudioTokenizerDecoder") == 0) {
+        auto decoder = init_backend_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+        if (decoder) {
+            fprintf(stderr, "  Hybrid decoder backend: %s\n", backend_name(decoder).c_str());
+            return decoder;
+        }
+    }
+#endif
     if (shared.backend) {
         shared.ref_count++;
         return shared.backend;
     }
 
     ggml_backend_t backend = nullptr;
-    if (shared.preference == backend_preference::cpu) {
+    if (shared.preference == backend_preference::cpu || shared.preference == backend_preference::auto_select) {
         backend = init_backend_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     } else if (shared.preference == backend_preference::cuda) {
         #ifdef QWEN3_TTS_VULKAN_ENABLED
@@ -223,7 +234,7 @@ enum ggml_backend_dev_type get_preferred_backend_type() {
             return GGML_BACKEND_DEVICE_TYPE_GPU;
         case backend_preference::auto_select:
         default:
-            return GGML_BACKEND_DEVICE_TYPE_IGPU;
+            return GGML_BACKEND_DEVICE_TYPE_CPU;
     }
 }
 
