@@ -388,7 +388,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         digest.update(0.toByte())
         digest.update(state.iclText.trim().toByteArray(Charsets.UTF_8))
         digest.update(0.toByte())
-        digest.update((variant.talkerName + ":4562731:a1").toByteArray(Charsets.UTF_8))
+        digest.update("4562731:icl-cache-v2".toByteArray(Charsets.UTF_8))
+        for (model in variant.files) {
+            val file = File(modelDir, model.name)
+            require(file.isFile) { "Missing model: ${model.name}" }
+            digest.update(0.toByte())
+            digest.update(model.name.toByteArray(Charsets.UTF_8))
+            digest.update(0.toByte())
+            val modelDigest = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    modelDigest.update(buffer, 0, count)
+                }
+            }
+            digest.update(modelDigest.digest())
+        }
         val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val dir = File(getApplication<Application>().filesDir, "a1-prompts").apply { mkdirs() }
         val prompt = File(dir, "$key.json")
