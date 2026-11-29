@@ -470,6 +470,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @Volatile private var lastIclAudit: org.json.JSONObject? = null
+
+    private fun captureIclAudit(prompt: File, wav: File, params: QwenEngine.NativeParams): org.json.JSONObject {
+        val data = org.json.JSONObject(prompt.readText())
+        val embedding = data.getJSONArray("speaker_embedding")
+        val codec = data.getJSONObject("reference_codes")
+        val codes = codec.getJSONArray("codes")
+        val frames = codec.getInt("frames")
+        val books = codec.getInt("codebooks")
+        var squares = 0.0
+        for (i in 0 until embedding.length()) {
+            val v = embedding.getDouble(i)
+            require(v.isFinite())
+            squares += v * v
+        }
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+        wav.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                hash.update(buffer, 0, n)
+            }
+        }
+        return org.json.JSONObject()
+            .put("reference_sha256", hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
+            .put("reference_bytes", wav.length())
+            .put("prompt_cache_key", prompt.nameWithoutExtension)
+            .put("embedding_dimension", embedding.length())
+            .put("embedding_l2_norm", kotlin.math.sqrt(squares))
+            .put("speaker_embedding", embedding)
+            .put("reference_codes", codec)
+            .put("codec_shape_valid", frames > 0 && books > 0 && frames.toLong() * books == codes.length().toLong())
+            .put("reference_token_ids", data.optJSONArray("reference_token_ids"))
+            .put("language_id", params.languageId)
+            .put("temperature", params.temperature.toDouble())
+            .put("top_p", params.topP.toDouble())
+            .put("top_k", params.topK)
+            .put("repetition_penalty", params.repetitionPenalty.toDouble())
+            .put("seed", params.seed)
+            .put("effective_max_audio_tokens", params.maxAudioTokens)
+            .put("captured_at_ms", System.currentTimeMillis())
+    }
+
     fun exportModelAudit(uri: Uri) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val variant = selectedVariant()
@@ -479,7 +523,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     val models = org.json.JSONArray()
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
-                    val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v1").put("models", models)
+                    val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
+                    report.put("last_icl_attempt", lastIclAudit ?: org.json.JSONObject.NULL)
                     val resolver = getApplication<Application>().contentResolver
                     (resolver.openOutputStream(uri, "wt") ?: error("Cannot open report destination")).use {
                         it.write(report.toString(2).toByteArray(Charsets.UTF_8))
@@ -709,6 +754,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (request.useIcl) {
                             _uiState.update { it.copy(status = "Preparing full ICL prompt") }
                             val prompt = iclPrompt(native, request, variant)
+                            lastIclAudit = runCatching {
+                                captureIclAudit(prompt, File(request.iclWav!!), params)
+                            }.getOrElse {
+                                org.json.JSONObject().put("capture_error", it.message ?: "Unknown diagnostic error")
+                            }
                             native.synthesizeIcl(text, prompt.absolutePath, params)
                         } else {
                             native.synthesize(text = text, speakerEmbeddingPath = selectedVoice?.speakerEmbeddingPath, params = params)
@@ -1672,7 +1722,7 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             onClick = { auditLauncher.launch("voicestudio-model-audit.json") },
             enabled = state.modelReady && !state.busy && !state.downloading,
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("Export GGUF model audit") }
+        ) { Text("Export model + voice diagnostics") }
         RuntimePanel(
             state = state,
             onCpuThreadsChange = viewModel::updateCpuThreads,
