@@ -352,6 +352,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedCpuThreads = threads, cpuThreads = threads) }
         _uiState.update { restoreSession(it) }
         refreshModelState()
+        readIclAudit()?.let { audit ->
+            val path = audit.optString("codec_checkpoint_path")
+            if (path.isNotBlank() && File(path).isFile) {
+                _uiState.update { it.copy(status = "Interrupted audio available: open Settings to recover on CPU") }
+            }
+        }
         viewModelScope.launch {
             _uiState.map { state -> listOf(state.iclWav, state.iclText, state.useIcl, state.samplingProfile, state.temperatureText, state.topKText, state.topPText, state.repetitionText, state.seedText, state.audioTokensText, state.text, state.selectedModelId, state.selectedBackendId, state.selectedVoiceId, state.selectedCpuThreads, state.selectedLanguageId) }
                 .distinctUntilChanged().collect { saveSession(_uiState.value) }
@@ -702,7 +708,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 generatedAudio = audio
                 val elapsed = SystemClock.elapsedRealtime() - started
                 persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit)
-                _uiState.update { it.copy(busy = false, status = "Recovered speech ready", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
+                _uiState.update { it.copy(busy = false, status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
                 playAudio()
             }, onFailure = { e ->
                 _uiState.update { it.copy(busy = false, status = "Recovery failed", error = e.message) }
@@ -1823,6 +1829,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audit?.let {
                 updateIclFinal(it, "saved", file.name)
                 it.optString("codec_checkpoint_path").takeIf { path -> path.isNotBlank() }?.let { path -> File(path).delete() }
+                if (voiceName == "Recovered Full ICL") _uiState.update { state -> state.copy(status = "Recovered audio saved to history") }
             }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
