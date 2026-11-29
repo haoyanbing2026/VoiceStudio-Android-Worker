@@ -1576,7 +1576,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         }
     }
 
-    if (get_backend_preference() == backend_preference::auto_select) {
+    {
         // Optional app-private checkpoint path, supplied by the Android bridge.
         const char * checkpoint = std::getenv("VOICESTUDIO_CODEC_CHECKPOINT");
         if (checkpoint && checkpoint[0]) {
@@ -1592,7 +1592,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
             out.write(reinterpret_cast<const char *>(&checksum), sizeof(checksum));
             out.close();
             if (!out || std::rename(tmp.c_str(), path.c_str()) != 0) {
-                result.error_msg = "Failed to save hybrid codec checkpoint";
+                result.error_msg = "Failed to save codec checkpoint";
                 return result;
             }
         }
@@ -1608,6 +1608,14 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
             }
         };
         stage("CODEC_SAVED", decoder_frames);
+    }
+    if (get_backend_preference() == backend_preference::auto_select) {
+        const char * checkpoint = std::getenv("VOICESTUDIO_CODEC_CHECKPOINT");
+        auto stage = [&](const char * name, int32_t frame) {
+            if (!checkpoint || !checkpoint[0]) return;
+            FILE * f = fopen((std::string(checkpoint) + ".stages").c_str(), "a");
+            if (f) { fprintf(f, "%lld %s %d\n", (long long)get_time_ms(), name, frame); fflush(f); fsync(fileno(f)); fclose(f); }
+        };
         // Bound hybrid graph size. Keep 48 frames of causal context and trim
         // by the exact codec hop, never by a proportional sample estimate.
         constexpr int32_t chunk_frames = 32;
