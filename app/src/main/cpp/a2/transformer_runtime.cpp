@@ -276,6 +276,28 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
         ggml_backend_sched_reset(impl_->state.sched);
         return false;
     }
+    // Record bounded numerical fingerprints of each prefill chunk.
+    if (device_prefill) {
+        const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+        if (path) {
+            FILE * f = std::fopen(path, "a");
+            if (f) {
+                auto stats = [&](const char * name, const std::vector<float> & v) {
+                    if (v.empty()) return;
+                    double sum = 0, sq = 0;
+                    float peak = 0;
+                    for (float x : v) { sum += x; sq += double(x)*x; peak = std::max(peak, std::abs(x)); }
+                    auto top = std::max_element(v.begin(), v.end());
+                    std::fprintf(f, "PREFILL_NUMERIC %s pos=%d tokens=%d count=%zu mean=%.9g rms=%.9g peak=%.9g argmax=%zu max=%.9g\n",
+                        name, n_past, n_tokens, v.size(), sum/v.size(), std::sqrt(sq/v.size()), peak,
+                        size_t(top-v.begin()), *top);
+                };
+                stats("hidden", last_hidden_);
+                if (logits_out) stats("logits", *logits_out);
+                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+            }
+        }
+    }
     impl_->state.cache.n_used = n_past + n_tokens;
 
     ggml_backend_sched_reset(impl_->state.sched);
