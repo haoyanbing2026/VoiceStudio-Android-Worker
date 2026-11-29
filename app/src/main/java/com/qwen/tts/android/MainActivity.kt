@@ -572,8 +572,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val characterCount = text.codePointCount(0, text.length)
                         val safetyFrames = ((characterCount.toLong() + 15L) * 12L)
                             .coerceIn(360L, 8192L).toInt()
-                        val params = requestedParams.copy(
-                            maxAudioTokens = minOf(requestedParams.maxAudioTokens, safetyFrames)
+                        val params = QwenEngine.NativeParams(
+                            languageId = requestedParams.languageId,
+                            instruction = requestedParams.instruction,
+                            speaker = requestedParams.speaker,
+                            maxAudioTokens = minOf(requestedParams.maxAudioTokens, safetyFrames),
+                            temperature = requestedParams.temperature,
+                            topP = requestedParams.topP,
+                            topK = requestedParams.topK,
+                            repetitionPenalty = requestedParams.repetitionPenalty,
+                            seed = requestedParams.seed,
                         )
                         android.util.Log.i("VoiceStudioA2",
                             "languageId=${params.languageId} chars=$characterCount requestedFrames=${requestedParams.maxAudioTokens} effectiveFrames=${params.maxAudioTokens}")
