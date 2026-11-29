@@ -266,7 +266,16 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
 #endif
         std::vector<int32_t> codes_1_15;
         const bool need_host_hidden_for_predictor =
-            impl_->use_coreml_code_predictor || trace_cfg.enabled;
+            impl_->use_coreml_code_predictor || trace_cfg.enabled ||
+            (ggml_backend_get_device(impl_->state.backend) &&
+             ggml_backend_dev_type(ggml_backend_get_device(impl_->state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (need_host_hidden_for_predictor &&
+            (last_hidden_.size() != (size_t)cfg.hidden_size ||
+             !std::all_of(last_hidden_.begin(), last_hidden_.end(),
+                          [](float v) { return std::isfinite(v); }))) {
+            error_msg_ = "Invalid Talker hidden state at frame " + std::to_string(frame);
+            return false;
+        }
         const float * predictor_hidden =
             (need_host_hidden_for_predictor && !last_hidden_.empty()) ? last_hidden_.data() : nullptr;
     { A26StageTimer stage{a26_stage_ms[2]};
@@ -320,7 +329,9 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         t0 = clk::now();
 #endif
         const bool read_hidden_after_step =
-            impl_->use_coreml_code_predictor || trace_cfg.enabled;
+            impl_->use_coreml_code_predictor || trace_cfg.enabled ||
+            (ggml_backend_get_device(impl_->state.backend) &&
+             ggml_backend_dev_type(ggml_backend_get_device(impl_->state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU);
     { A26StageTimer stage{a26_stage_ms[3]};
         if (!forward_step_internal(nullptr, frame_codes.data(), trailing_row,
                                    n_past, logits, nullptr, read_hidden_after_step)) {
