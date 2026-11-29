@@ -1720,16 +1720,26 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
 // Standalone CPU recovery; caller must release any loaded engine first.
 bool recover_codec_cpu(const std::string & checkpoint, const std::string & tokenizer,
                        std::vector<float> & audio) {
+    auto stage = [&](const char * name) {
+        FILE * f = fopen((checkpoint + ".stages").c_str(), "a");
+        if (f) { fprintf(f, "%lld %s\n", (long long)get_time_ms(), name); fflush(f); fsync(fileno(f)); fclose(f); }
+    };
+    stage("RECOVERY_BEGIN");
     std::vector<int32_t> codes;
     int32_t frames = 0, reference_frames = 0;
-    if (!read_codec_checkpoint(checkpoint, codes, frames, reference_frames)) return false;
-    if (get_backend_preference() != backend_preference::cpu) return false;
+    if (!read_codec_checkpoint(checkpoint, codes, frames, reference_frames)) { stage("RECOVERY_CHECKPOINT_INVALID"); return false; }
+    stage("RECOVERY_CHECKPOINT_VALID");
+    if (get_backend_preference() != backend_preference::cpu) { stage("RECOVERY_BACKEND_INVALID"); return false; }
     AudioTokenizerDecoder decoder;
-    if (!decoder.load_model(tokenizer)) return false;
-    if (!decoder.decode(codes.data(), frames, audio)) return false;
+    stage("RECOVERY_MODEL_BEGIN");
+    if (!decoder.load_model(tokenizer)) { stage("RECOVERY_MODEL_FAILED"); return false; }
+    stage("RECOVERY_DECODE_BEGIN");
+    if (!decoder.decode(codes.data(), frames, audio)) { stage("RECOVERY_DECODE_FAILED"); return false; }
+    stage("RECOVERY_DECODE_END");
     const size_t cut = (size_t)reference_frames * qwen3_tts_codec_hop_length;
     if (audio.size() != (size_t)frames * qwen3_tts_codec_hop_length || cut >= audio.size()) return false;
     audio.erase(audio.begin(), audio.begin() + cut);
+    stage("RECOVERY_AUDIO_READY");
     return true;
 }
 
