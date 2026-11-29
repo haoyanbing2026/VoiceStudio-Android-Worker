@@ -130,6 +130,30 @@ bool AudioTokenizerEncoder::load_model(const std::string & model_path) {
         }
     }
 
+    // Reject incomplete speaker encoders rather than silently bypassing Res2Net branches.
+    auto require_tensor = [&](const char * name) {
+        if (model.tensors.find(name) != model.tensors.end()) return true;
+        error_msg_ = std::string("Missing required speaker encoder tensor: ") + name;
+        return false;
+    };
+    for (const char * layer : {"conv0", "mfa", "asp.conv", "asp.tdnn", "fc"}) {
+        for (const char * kind : {"weight", "bias"}) {
+            std::string name = std::string("spk_enc.") + layer + "." + kind;
+            if (!require_tensor(name.c_str())) return false;
+        }
+    }
+    for (int blk = 1; blk <= 3; ++blk) {
+        const std::string prefix = "spk_enc.blk." + std::to_string(blk) + ".";
+        for (const char * kind : {"weight", "bias"}) {
+            for (const char * layer : {"tdnn1", "tdnn2", "se.conv1", "se.conv2"}) {
+                if (!require_tensor((prefix + layer + "." + kind).c_str())) return false;
+            }
+            for (int branch = 0; branch < 7; ++branch) {
+                if (!require_tensor((prefix + "res2net." + std::to_string(branch) + "." + kind).c_str())) return false;
+            }
+        }
+    }
+
     if (!load_tensor_data_from_file(model_path, gguf_ctx, model.ctx,
                                     model.tensors, model.buffer, error_msg_,
                                     get_preferred_backend_type())) {
