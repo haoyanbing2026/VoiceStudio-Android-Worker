@@ -680,7 +680,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         digest.update(0.toByte())
         digest.update(state.iclText.trim().toByteArray(Charsets.UTF_8))
         digest.update(0.toByte())
-        digest.update("4562731:icl-cache-v2".toByteArray(Charsets.UTF_8))
+        digest.update("4562731:icl-cache-v3-full-reference".toByteArray(Charsets.UTF_8))
         for (model in variant.files) {
             val file = File(modelDir, model.name)
             require(file.isFile) { "Missing model: ${model.name}" }
