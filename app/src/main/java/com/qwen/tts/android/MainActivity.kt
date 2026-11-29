@@ -950,6 +950,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 org.json.JSONObject().put("capture_error", it.message ?: "Unknown diagnostic error")
                             }
                             audit.put("prompt_preparation", preparation)
+                            audit.put("runtime_cpu", org.json.JSONObject()
+                                .put("available_processors", Runtime.getRuntime().availableProcessors())
+                                .put("requested_threads", selectedCpuThreadCount())
+                                .put("native_threads", native.getCpuThreads())
+                                .put("backend", native.getActiveBackendName() ?: "unknown")
+                                .put("compiled_backend_mask", native.getCompiledBackendMask()))
                             audit.put("audit_capture_ms", SystemClock.elapsedRealtime() - auditStart)
                             audit.put("attempt_id", java.util.UUID.randomUUID().toString())
                             audit.put("status", "running")
