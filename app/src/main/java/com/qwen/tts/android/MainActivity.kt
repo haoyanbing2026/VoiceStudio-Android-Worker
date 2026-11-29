@@ -731,7 +731,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 File(path + ".stages").appendText("\nPROBE_BACKEND ${if (cpuProbe) "CPU" else "VULKAN"}\n")
                                 android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
                             }
-                            native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                            val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                            if (probe) {
+                                val tag = if (cpuProbe) "cpu" else "vulkan"
+                                val output = File(path + ".$tag.f32")
+                                val tmp = File(output.absolutePath + ".tmp")
+                                val bytes = java.nio.ByteBuffer.allocate(audio.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                                bytes.asFloatBuffer().put(audio)
+                                tmp.writeBytes(bytes.array())
+                                check(tmp.renameTo(output)) { "Cannot save probe samples" }
+                                val other = File(path + if (cpuProbe) ".vulkan.f32" else ".cpu.f32")
+                                if (other.isFile && other.length() == output.length()) {
+                                    val ref = java.nio.ByteBuffer.wrap(other.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                                    var aa = 0.0
+                                    var bb = 0.0
+                                    var ab = 0.0
+                                    var dd = 0.0
+                                    var peak = 0.0
+                                    for (x in audio) {
+                                        val y = ref.get().toDouble()
+                                        val z = x.toDouble()
+                                        aa += z*z; bb += y*y; ab += z*y
+                                        val d = z-y
+                                        dd += d*d
+                                        peak = maxOf(peak, kotlin.math.abs(d))
+                                    }
+                                    val cosine = if (aa > 0 && bb > 0) ab / kotlin.math.sqrt(aa*bb) else 0.0
+                                    File(path + ".stages").appendText("\nPROBE_COMPARE samples=${audio.size} cosine=$cosine rmse=${kotlin.math.sqrt(dd/audio.size)} max_abs=$peak\n")
+                                }
+                            }
+                            audio
                         } finally {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
