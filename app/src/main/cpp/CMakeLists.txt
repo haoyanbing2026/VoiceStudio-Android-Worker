@@ -104,7 +104,7 @@ target_link_libraries(text_tokenizer PUBLIC Threads::Threads)
 add_library(tts_transformer STATIC
     "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/tts_transformer.cpp"
-    "${QWEN3_TTS_ROOT}/src/transformer/transformer_cache.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_cache.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_debug.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_embeddings.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_graph_code_pred.cpp"
