@@ -280,6 +280,24 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         }
     }
     clear_code_pred_kv_cache();
+    // Masked cache slots must also contain finite values: NaN * 0 is NaN.
+    for (auto * cache : impl_->state.code_pred_cache.k_cache) {
+        std::vector<uint8_t> zeros(ggml_nbytes(cache), 0);
+        ggml_backend_tensor_set(cache, zeros.data(), 0, zeros.size());
+    }
+    for (auto * cache : impl_->state.code_pred_cache.v_cache) {
+        std::vector<uint8_t> zeros(ggml_nbytes(cache), 0);
+        ggml_backend_tensor_set(cache, zeros.data(), 0, zeros.size());
+    }
+    if (hidden) {
+        for (int i = 0; i < cfg.hidden_size; ++i) {
+            if (!std::isfinite(hidden[i])) {
+                error_msg_ = "A2.9.5: nonfinite code predictor input hidden at " + std::to_string(i);
+                return false;
+            }
+        }
+    }
+
     const bool use_hidden_bridge = hidden == nullptr && impl_->state.hidden_bridge != nullptr;
     if (!use_hidden_bridge && hidden == nullptr) {
         error_msg_ = "Code predictor requires hidden input or a device hidden bridge";
@@ -426,6 +444,11 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
 #endif
+        if (logits->type != GGML_TYPE_F32 || ggml_nbytes(logits) < logits_data.size() * sizeof(float)) {
+            error_msg_ = "A2.9.5: unexpected code predictor logits tensor type or size";
+            ggml_backend_sched_reset(impl_->state.sched);
+            return false;
+        }
         ggml_backend_tensor_get(logits, logits_data.data(), 0,
                                 cfg.code_pred_vocab_size * sizeof(float));
 #ifdef QWEN3_TTS_TIMING
@@ -449,6 +472,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         for (float value : logits_data) {
             if (!std::isfinite(value)) {
                 error_msg_ = "A2.9.4: nonfinite code predictor logits at codebook " + std::to_string(0+1);
+                ggml_backend_sched_reset(impl_->state.sched);
                 return false;
             }
         }
@@ -565,6 +589,11 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
 #endif
+        if (logits->type != GGML_TYPE_F32 || ggml_nbytes(logits) < logits_data.size() * sizeof(float)) {
+            error_msg_ = "A2.9.5: unexpected code predictor logits tensor type or size";
+            ggml_backend_sched_reset(impl_->state.sched);
+            return false;
+        }
         ggml_backend_tensor_get(logits, logits_data.data(), 0,
                                 cfg.code_pred_vocab_size * sizeof(float));
 #ifdef QWEN3_TTS_TIMING
@@ -588,6 +617,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         for (float value : logits_data) {
             if (!std::isfinite(value)) {
                 error_msg_ = "A2.9.4: nonfinite code predictor logits at codebook " + std::to_string(step+1);
+                ggml_backend_sched_reset(impl_->state.sched);
                 return false;
             }
         }
