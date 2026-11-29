@@ -325,7 +325,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         }
     }
 
-    const bool use_hidden_bridge = hidden == nullptr && impl_->state.hidden_bridge != nullptr;
+    bool use_hidden_bridge = hidden == nullptr && impl_->state.hidden_bridge != nullptr;
     if (!use_hidden_bridge && hidden == nullptr) {
         error_msg_ = "Code predictor requires hidden input or a device hidden bridge";
         return false;
@@ -351,6 +351,18 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             std::fclose(f);
         }
     };
+    // A deterministic synthetic input isolates predictor math from Talker differences.
+    // Only the first frame of the explicit diagnostic is modified.
+    std::vector<float> fixed_hidden;
+    if (predictor_probe && trace_frame == 0) {
+        fixed_hidden.resize(cfg.hidden_size);
+        for (int i = 0; i < cfg.hidden_size; ++i)
+            fixed_hidden[i] = float((i % 127) - 63) / 64.0f;
+        hidden = fixed_hidden.data();
+        use_hidden_bridge = false;
+        codebook_0_token = 729;
+        vs_gpu_stage("PREDICTOR_FIXED_INPUT frame=0 cb0=729");
+    }
     probe_values("hidden", 0, hidden, cfg.hidden_size, codebook_0_token);
     output.resize(15);
     std::vector<float> logits_data(cfg.code_pred_vocab_size);
