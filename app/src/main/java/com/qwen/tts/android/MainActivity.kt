@@ -1281,11 +1281,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     audit.put("recovery_tokenizer_sha256", modelSha256(File(modelDir, variant.tokenizerName)).joinToString("") { "%02x".format(it.toInt() and 255) })
                                     saveIclAudit(audit)
                                     android.system.Os.setenv("VOICESTUDIO_CODEC_CHECKPOINT", checkpoint.absolutePath, true)
+                                    android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", checkpoint.absolutePath + ".stages", true)
                                 }
                                 val outcome = try {
                                     native.synthesizeIcl(text, prompt.absolutePath, params)
                                 } finally {
-                                    if (hybrid) android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
+                                    if (hybrid) {
+                                        android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
+                                        android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
+                                    }
                                 }
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
