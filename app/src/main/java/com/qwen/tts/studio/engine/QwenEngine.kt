@@ -77,6 +77,14 @@ class QwenEngine : AutoCloseable {
     private external fun nativeExtractIclPrompt(ptr: Long, wav: String, transcript: String, output: String): Boolean
     private external fun nativeSynthesizeWithIclPrompt(ptr: Long, text: String, prompt: String, params: NativeParams): NativeResult?
 
+    fun getIclTermination(): String = when (nativeGetIclTermination()) {
+        1 -> "GENERATION_ERROR"
+        2 -> "TOKEN_LIMIT"
+        3 -> "EOS"
+        else -> "NOT_STARTED"
+    }
+    private external fun nativeGetIclTermination(): Int
+
     fun getLastError(): String? = nativeGetLastError(nativePtr)
 
     fun getActiveBackendName(): String? = nativeGetActiveBackendName()
