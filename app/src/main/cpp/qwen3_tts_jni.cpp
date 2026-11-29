@@ -1,4 +1,22 @@
 #include <jni.h>
+#include "ggml.h"
+#include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
+static void vs_ggml_log(enum ggml_log_level level, const char * message, void *) {
+    if (!message) return;
+    std::fputs(message, stderr);
+    if (level != GGML_LOG_LEVEL_ERROR && level != GGML_LOG_LEVEL_WARN) return;
+    const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+    if (!path) return;
+    FILE * f = std::fopen(path, "a");
+    if (!f) return;
+    std::fprintf(f, "GGML_LOG %s\n", message);
+    std::fflush(f);
+    fsync(fileno(f));
+    std::fclose(f);
+}
+
 namespace qwen3_tts { extern thread_local int a2_termination; extern thread_local double a26_stage_ms[4]; }
 extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetTransformerStageMs(JNIEnv* env, jobject) {
     auto result = env->NewDoubleArray(4);
@@ -151,6 +169,7 @@ static void fill_params_from_java(JNIEnv* env, jobject params, qwen3_tts_params_
 extern "C" {
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
+    ggml_log_set(vs_ggml_log, nullptr);
     JNIEnv* env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
         return JNI_ERR;
