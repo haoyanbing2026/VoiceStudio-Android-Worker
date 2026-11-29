@@ -86,7 +86,7 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
         ggml_backend_get_device(impl_->state.backend) &&
         ggml_backend_dev_type(ggml_backend_get_device(impl_->state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU;
     constexpr int32_t prefill_batch = 16;
-    if (device_prefill && n_tokens > prefill_batch) {
+    if ((device_prefill || std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) && n_tokens > prefill_batch) {
         vs_gpu_stage("prefill_forward CHUNKED_BEGIN");
         const int32_t width = impl_->model.config.hidden_size;
         std::vector<float> combined;
@@ -128,6 +128,13 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
             ggml_backend_sched_set_tensor_backend(impl_->state.sched, tensor, impl_->state.backend_cpu);
         }
         vs_gpu_stage("prefill_forward HOST_OUTPUT_ASSIGNED");
+    }
+    if (impl_->state.backend_cpu && std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
+        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+            auto * t = ggml_graph_node(gf, i);
+            if (std::strncmp(t->name, "probe_layer_", 12) == 0)
+                ggml_backend_sched_set_tensor_backend(impl_->state.sched, t, impl_->state.backend_cpu);
+        }
     }
     vs_gpu_stage("prefill_forward ALLOC_BEGIN");
     if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
@@ -231,6 +238,33 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
     }
     ggml_backend_sched_synchronize(impl_->state.sched);
     vs_gpu_stage("prefill_forward COMPUTE_SYNC_END_READ_BEGIN");
+    if (std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
+        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(path, "a")) {
+                for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                    auto * t = ggml_graph_node(gf, i);
+                    if (std::strncmp(t->name, "probe_layer_", 12) != 0) continue;
+                    if (!t->buffer || !ggml_backend_buffer_is_host(t->buffer) ||
+                        t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) {
+                        std::fprintf(f, "LAYER_PROBE_UNAVAILABLE %s pos=%d\n", t->name, n_past);
+                        continue;
+                    }
+                    std::vector<float> v(ggml_nelements(t));
+                    ggml_backend_tensor_get(t, v.data(), 0, v.size()*sizeof(float));
+                    double sum = 0, sq = 0;
+                    float peak = 0;
+                    size_t bad = 0;
+                    for (float x : v) {
+                        if (!std::isfinite(x)) { ++bad; continue; }
+                        sum += x; sq += double(x)*x; peak = std::max(peak, std::abs(x));
+                    }
+                    std::fprintf(f, "LAYER_PROBE %s pos=%d tokens=%d count=%zu bad=%zu mean=%.9g rms=%.9g peak=%.9g\n",
+                        t->name, n_past, n_tokens, v.size(), bad, sum/v.size(), std::sqrt(sq/v.size()), peak);
+                }
+                std::fclose(f);
+            }
+        }
+    }
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_prefill_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
