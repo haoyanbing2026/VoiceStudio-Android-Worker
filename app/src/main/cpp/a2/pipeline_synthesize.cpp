@@ -110,7 +110,7 @@ bool read_codec_checkpoint(const std::string & path, std::vector<int32_t> & code
     in.seekg(0);
     uint32_t header[4] = {};
     if (!in.read(reinterpret_cast<char *>(header), sizeof(header))) return false;
-    if (header[0] != 0x56534332u || header[1] == 0 || header[1] > 16384 ||
+    if ((header[0] != 0x56534332u && header[0] != 0x56534331u) || header[1] == 0 || header[1] > 16384 ||
         header[2] != 16 || header[3] >= header[1]) return false;
     const size_t count = (size_t)header[1] * header[2];
     if (bytes != std::streamoff(sizeof(header) + count * sizeof(int32_t) + sizeof(uint64_t))) return false;
@@ -1583,7 +1583,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
             const std::string path(checkpoint);
             const std::string tmp = path + ".tmp";
             std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            const uint32_t header[] = {0x56534331u, (uint32_t)decoder_frames,
+            const uint32_t header[] = {0x56534332u, (uint32_t)decoder_frames,
                 (uint32_t)n_codebooks, (uint32_t)reference_context_frames};
             out.write(reinterpret_cast<const char *>(header), sizeof(header));
             out.write(reinterpret_cast<const char *>(decoder_code_data),
