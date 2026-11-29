@@ -114,6 +114,16 @@ jobs:
           mkdir -p artifacts/apk
           cp app/build/outputs/apk/release/app-release.apk artifacts/apk/voicestudio-android-a2-diagnostic-arm64-v8a.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs artifacts/apk/*.apk | tee artifacts/apk/signing-certificate.txt
+          actual_fingerprint="$(sed -n 's/.*certificate SHA-256 digest: //p' artifacts/apk/signing-certificate.txt | head -n 1 | tr '[:upper:]' '[:lower:]' | tr -d ':')"
+          expected_fingerprint="2c13d1eda279f082348b91e8c579d9a62054e3e8e81ba4a5d6f431caa0cb3b7f"
+          test -n "$actual_fingerprint"
+          if [[ "$actual_fingerprint" != "$expected_fingerprint" ]]; then
+            echo "::error::APK signing certificate does not match the pinned VoiceStudio release certificate"
+            echo "Expected SHA-256: $expected_fingerprint"
+            echo "Actual SHA-256: $actual_fingerprint"
+            exit 1
+          fi
+          echo "Pinned signing certificate verified: $actual_fingerprint"
           sha256sum artifacts/apk/*.apk | tee artifacts/apk/SHA256SUMS.txt
           ls -lh artifacts/apk
 
