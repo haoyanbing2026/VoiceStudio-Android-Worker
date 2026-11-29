@@ -724,6 +724,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
                     val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
                     report.put("last_icl_attempt", readIclAudit() ?: org.json.JSONObject.NULL)
+                    readIclAudit()?.optString("codec_checkpoint_path")?.takeIf { it.isNotBlank() }?.let { path ->
+                        report.put("codec_checkpoint_bytes", File(path).length())
+                        report.put("codec_checkpoint_stages", runCatching { File(path + ".stages").readText() }.getOrDefault(""))
+                    }
                     report.put("inference_journal", runCatching { inferenceJournal.readText() }.getOrDefault(""))
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
                         runCatching {
@@ -1046,7 +1050,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 } finally {
                                     if (hybrid) android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
                                 }
-                                if (outcome.success && outcome.audio != null && hybrid) checkpoint.delete()
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
                                 audit.put("tokenize_ms", outcome.tokenizeMs)
@@ -1618,7 +1621,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     synthesisMillis = synthesisMillis,
                 ),
             )
-            audit?.let { updateIclFinal(it, "saved", file.name) }
+            audit?.let {
+                updateIclFinal(it, "saved", file.name)
+                it.optString("codec_checkpoint_path").takeIf { path -> path.isNotBlank() }?.let { path -> File(path).delete() }
+            }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
