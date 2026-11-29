@@ -331,6 +331,27 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         return false;
     }
 
+    const bool predictor_probe = std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE") && trace_frame >= 0 && trace_frame < 3;
+    auto probe_values = [&](const char * label, int cb, const float * data, size_t count, int selected) {
+        if (!predictor_probe || !data || !count) return;
+        const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+        if (!path) return;
+        if (FILE * f = std::fopen(path, "a")) {
+            double sum = 0, sq = 0;
+            float peak = 0;
+            size_t bad = 0;
+            for (size_t i = 0; i < count; ++i) {
+                float x = data[i];
+                if (!std::isfinite(x)) { ++bad; continue; }
+                sum += x; sq += double(x)*x; peak = std::max(peak, std::abs(x));
+            }
+            auto best = std::max_element(data, data+count);
+            std::fprintf(f, "PREDICTOR_PROBE %s frame=%d cb=%d cb0=%d count=%zu bad=%zu mean=%.9g rms=%.9g peak=%.9g argmax=%zu selected=%d\n",
+                label, trace_frame, cb, codebook_0_token, count, bad, sum/count, std::sqrt(sq/count), peak, size_t(best-data), selected);
+            std::fclose(f);
+        }
+    };
+    probe_values("hidden", 0, hidden, cfg.hidden_size, codebook_0_token);
     output.resize(15);
     std::vector<float> logits_data(cfg.code_pred_vocab_size);
     int64_t local_subseq = sampling_subseq ? *sampling_subseq : 0;
@@ -511,7 +532,16 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 return false;
             }
         }
+        probe_values("raw_logits", 0+1, logits_data.data(), logits_data.size(), -1);
         output[0] = sample_or_argmax(logits_data.data(), cfg.code_pred_vocab_size);
+        if (predictor_probe) {
+            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f = std::fopen(path, "a")) {
+                    std::fprintf(f, "PREDICTOR_TOKEN frame=%d cb=%d token=%d\n", trace_frame, 0+1, output[0]);
+                    std::fclose(f);
+                }
+            }
+        }
 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
@@ -664,7 +694,16 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 return false;
             }
         }
+        probe_values("raw_logits", step+1, logits_data.data(), logits_data.size(), -1);
         output[step] = sample_or_argmax(logits_data.data(), cfg.code_pred_vocab_size);
+        if (predictor_probe) {
+            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f = std::fopen(path, "a")) {
+                    std::fprintf(f, "PREDICTOR_TOKEN frame=%d cb=%d token=%d\n", trace_frame, step+1, output[step]);
+                    std::fclose(f);
+                }
+            }
+        }
 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
