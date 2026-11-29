@@ -133,6 +133,7 @@ private data class ModelVariant(
     val talkerName: String,
 ) {
     val totalBytes: Long = files.sumOf { it.sizeBytes }
+    val tokenizerName: String get() = files.single { it.name.startsWith("qwen-tokenizer-") }.name
 }
 
 private data class LanguageOption(val label: String, val id: Int)
