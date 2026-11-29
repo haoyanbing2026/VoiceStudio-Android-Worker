@@ -1729,7 +1729,8 @@ bool recover_codec_cpu(const std::string & checkpoint, const std::string & token
     int32_t frames = 0, reference_frames = 0;
     if (!read_codec_checkpoint(checkpoint, codes, frames, reference_frames)) { stage("RECOVERY_CHECKPOINT_INVALID"); return false; }
     stage("RECOVERY_CHECKPOINT_VALID");
-    if (get_backend_preference() != backend_preference::cpu) { stage("RECOVERY_BACKEND_INVALID"); return false; }
+    if (get_backend_preference() != backend_preference::cpu && get_backend_preference() != backend_preference::cuda) { stage("RECOVERY_BACKEND_INVALID"); return false; }
+    stage(get_backend_preference() == backend_preference::cpu ? "RECOVERY_CPU" : "RECOVERY_VULKAN_PROBE");
     AudioTokenizerDecoder decoder;
     stage("RECOVERY_MODEL_BEGIN");
     if (!decoder.load_model(tokenizer)) { stage("RECOVERY_MODEL_FAILED"); return false; }
