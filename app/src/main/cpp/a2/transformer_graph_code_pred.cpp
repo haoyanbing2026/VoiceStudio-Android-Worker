@@ -249,14 +249,17 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         struct ggml_tensor * Kcache = ggml_cont(ctx0, ggml_permute(ctx0, Kcur, 0, 2, 1, 3));
         struct ggml_tensor * Vcache = ggml_cont(ctx0, ggml_permute(ctx0, Vcur, 0, 2, 1, 3));
 
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, k_cache, Kcache, inp_pos));
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, v_cache, Vcache, inp_pos));
+        // Consume the updated cache views, not the original independent leaves.
+        struct ggml_tensor * k_updated = ggml_set_rows(ctx0, k_cache, Kcache, inp_pos);
+        struct ggml_tensor * v_updated = ggml_set_rows(ctx0, v_cache, Vcache, inp_pos);
+        ggml_build_forward_expand(gf, k_updated);
+        ggml_build_forward_expand(gf, v_updated);
 
-        struct ggml_tensor * Kfull = ggml_view_3d(ctx0, k_cache,
+        struct ggml_tensor * Kfull = ggml_view_3d(ctx0, k_updated,
             head_dim, n_kv_ctx, n_kv_head,
             k_cache->nb[1], k_cache->nb[2], 0);
 
-        struct ggml_tensor * Vfull = ggml_view_3d(ctx0, v_cache,
+        struct ggml_tensor * Vfull = ggml_view_3d(ctx0, v_updated,
             head_dim, n_kv_ctx, n_kv_head,
             v_cache->nb[1], v_cache->nb[2], 0);
 
@@ -418,14 +421,17 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         struct ggml_tensor * Kcache = ggml_cont(ctx0, ggml_permute(ctx0, Kcur, 0, 2, 1, 3));
         struct ggml_tensor * Vcache = ggml_cont(ctx0, ggml_permute(ctx0, Vcur, 0, 2, 1, 3));
 
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, k_cache, Kcache, inp_pos));
-        ggml_build_forward_expand(gf, ggml_set_rows(ctx0, v_cache, Vcache, inp_pos));
+        // Consume the updated cache views, not the original independent leaves.
+        struct ggml_tensor * k_updated = ggml_set_rows(ctx0, k_cache, Kcache, inp_pos);
+        struct ggml_tensor * v_updated = ggml_set_rows(ctx0, v_cache, Vcache, inp_pos);
+        ggml_build_forward_expand(gf, k_updated);
+        ggml_build_forward_expand(gf, v_updated);
 
-        struct ggml_tensor * K = ggml_view_3d(ctx0, k_cache,
+        struct ggml_tensor * K = ggml_view_3d(ctx0, k_updated,
             head_dim, n_kv_ctx, n_kv_head,
             k_cache->nb[1], k_cache->nb[2], 0);
 
-        struct ggml_tensor * V = ggml_view_3d(ctx0, v_cache,
+        struct ggml_tensor * V = ggml_view_3d(ctx0, v_updated,
             head_dim, n_kv_ctx, n_kv_head,
             v_cache->nb[1], v_cache->nb[2], 0);
 
