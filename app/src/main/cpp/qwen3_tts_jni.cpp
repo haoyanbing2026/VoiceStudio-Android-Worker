@@ -17,6 +17,27 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_
 #include <mutex>
 #include <unordered_map>
 
+namespace qwen3_tts {
+bool recover_codec_cpu(const std::string &, const std::string &, std::vector<float> &);
+}
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_qwen_tts_studio_engine_QwenEngine_nativeRecoverCodec(JNIEnv * env, jobject, jstring checkpoint, jstring tokenizer) {
+    if (!checkpoint || !tokenizer) return nullptr;
+    const char * c = env->GetStringUTFChars(checkpoint, nullptr);
+    if (!c) return nullptr;
+    const char * t = env->GetStringUTFChars(tokenizer, nullptr);
+    if (!t) { env->ReleaseStringUTFChars(checkpoint, c); return nullptr; }
+    std::vector<float> audio;
+    bool ok = false;
+    try { ok = qwen3_tts::recover_codec_cpu(c, t, audio); } catch (...) {}
+    env->ReleaseStringUTFChars(checkpoint, c);
+    env->ReleaseStringUTFChars(tokenizer, t);
+    if (!ok || audio.empty() || audio.size() > 2147483647u) return nullptr;
+    auto result = env->NewFloatArray((jsize)audio.size());
+    if (result) env->SetFloatArrayRegion(result, 0, (jsize)audio.size(), audio.data());
+    return result;
+}
+
 #define LOGE(...) fprintf(stderr, "[QwenEngine_JNI] " __VA_ARGS__); fprintf(stderr, "\n")
 
 static jclass g_result_class = nullptr;
