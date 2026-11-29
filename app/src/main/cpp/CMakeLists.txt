@@ -124,7 +124,7 @@ add_library(audio_tokenizer_decoder STATIC
     "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
 )
 target_include_directories(audio_tokenizer_decoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
-option(VOICESTUDIO_A27_MERGED_VQ_PROJECTION "Merge shared residual VQ projections" ON)
+option(VOICESTUDIO_A27_MERGED_VQ_PROJECTION "Merge shared residual VQ projections" OFF)
 if (VOICESTUDIO_A27_MERGED_VQ_PROJECTION)
     target_compile_definitions(audio_tokenizer_decoder PRIVATE VOICESTUDIO_A27_MERGED_VQ_PROJECTION)
 endif()
