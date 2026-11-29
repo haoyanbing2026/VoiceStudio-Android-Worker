@@ -298,10 +298,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var operationTickerJob: Job? = null
     private var activeTrack: AudioTrack? = null
 
+    private val sessionPrefs = application.getSharedPreferences("voicestudio_session", android.content.Context.MODE_PRIVATE)
+
+    private fun restoreSession(base: QwenTtsUiState): QwenTtsUiState {
+        val p = sessionPrefs
+        return base.copy(
+            iclWav = p.getString("iclWav", null).takeIf { it != null && File(it).isFile },
+            iclText = p.getString("iclText", base.iclText) ?: base.iclText,
+            useIcl = p.getBoolean("useIcl", base.useIcl),
+            samplingProfile = p.getString("samplingProfile", base.samplingProfile) ?: base.samplingProfile,
+            temperatureText = p.getString("temperatureText", base.temperatureText) ?: base.temperatureText,
+            topKText = p.getString("topKText", base.topKText) ?: base.topKText,
+            topPText = p.getString("topPText", base.topPText) ?: base.topPText,
+            repetitionText = p.getString("repetitionText", base.repetitionText) ?: base.repetitionText,
+            seedText = p.getString("seedText", base.seedText) ?: base.seedText,
+            audioTokensText = p.getString("audioTokensText", base.audioTokensText) ?: base.audioTokensText,
+            text = p.getString("text", base.text) ?: base.text,
+            selectedModelId = p.getString("selectedModelId", base.selectedModelId) ?: base.selectedModelId,
+            selectedBackendId = p.getString("selectedBackendId", base.selectedBackendId) ?: base.selectedBackendId,
+            selectedVoiceId = p.getString("selectedVoiceId", null),
+            selectedCpuThreads = p.getInt("selectedCpuThreads", base.selectedCpuThreads),
+            selectedLanguageId = p.getInt("selectedLanguageId", base.selectedLanguageId),
+        )
+    }
+
+    private fun saveSession(state: QwenTtsUiState) {
+        sessionPrefs.edit()
+            .putString("iclWav", state.iclWav)
+            .putString("iclText", state.iclText)
+            .putBoolean("useIcl", state.useIcl)
+            .putString("samplingProfile", state.samplingProfile)
+            .putString("temperatureText", state.temperatureText)
+            .putString("topKText", state.topKText)
+            .putString("topPText", state.topPText)
+            .putString("repetitionText", state.repetitionText)
+            .putString("seedText", state.seedText)
+            .putString("audioTokensText", state.audioTokensText)
+            .putString("text", state.text)
+            .putString("selectedModelId", state.selectedModelId)
+            .putString("selectedBackendId", state.selectedBackendId)
+            .putString("selectedVoiceId", state.selectedVoiceId)
+            .putInt("selectedCpuThreads", state.selectedCpuThreads)
+            .putInt("selectedLanguageId", state.selectedLanguageId)
+            .apply()
+    }
+
     init {
         val threads = preferredCpuThreadCount()
         _uiState.update { it.copy(selectedCpuThreads = threads, cpuThreads = threads) }
+        _uiState.update { restoreSession(it) }
         refreshModelState()
+        viewModelScope.launch {
+            _uiState.collect { saveSession(it) }
+        }
     }
 
     fun importIclFile(uri: Uri, transcript: Boolean) {
