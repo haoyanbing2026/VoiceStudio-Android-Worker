@@ -377,6 +377,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             temperature = temperature, topP = topP, topK = topK, repetitionPenalty = repetition, seed = seed)
     }
 
+    private data class ModelHash(val size: Long, val modified: Long, val digest: ByteArray)
+    private val modelHashes = mutableMapOf<String, ModelHash>()
+
+    @Synchronized
+    private fun modelSha256(file: File): ByteArray {
+        val path = file.canonicalPath
+        val size = file.length()
+        val modified = file.lastModified()
+        modelHashes[path]?.let {
+            if (it.size == size && it.modified == modified) return it.digest
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        require(file.length() == size && file.lastModified() == modified) {
+            "Model changed during verification: ${file.name}"
+        }
+        return digest.digest().also { modelHashes[path] = ModelHash(size, modified, it) }
+    }
+
     private fun iclPrompt(native: QwenEngine, state: QwenTtsUiState, variant: ModelVariant): File {
         val wav = File(state.iclWav ?: error("Import reference WAV first"))
         require(wav.isFile && state.iclText.isNotBlank()) { "ICL requires reference WAV and matching transcript" }
@@ -395,16 +421,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             digest.update(0.toByte())
             digest.update(model.name.toByteArray(Charsets.UTF_8))
             digest.update(0.toByte())
-            val modelDigest = java.security.MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(1024 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    modelDigest.update(buffer, 0, count)
-                }
-            }
-            digest.update(modelDigest.digest())
+            digest.update(modelSha256(file))
         }
         val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val dir = File(getApplication<Application>().filesDir, "a1-prompts").apply { mkdirs() }
