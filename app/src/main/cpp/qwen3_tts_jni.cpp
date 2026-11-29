@@ -1,3 +1,4 @@
+namespace qwen3_tts { extern thread_local int a2_termination; }
 #include <jni.h>
 #include "qwen3_tts_c.h"
 #include <string>
@@ -438,6 +439,10 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
     return result_obj;
 }
 
+JNIEXPORT jint JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetIclTermination(JNIEnv*, jobject) {
+    return qwen3_tts::a2_termination;
+}
+
 JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynthesizeWithIclPrompt(
     JNIEnv* env, jobject thiz, jlong ctx_ptr, jstring text, jstring icl_prompt_path, jobject params
 ) {
@@ -460,6 +465,7 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
     const char* c_speaker = nullptr;
     fill_params_from_java(env, params, &c_params, &j_instruction, &c_instruction, &j_speaker, &c_speaker);
 
+    qwen3_tts::a2_termination = 0;
     qwen3_tts_result_t c_result = qwen3_tts_synthesize_with_icl_prompt(
         reinterpret_cast<qwen3_tts_context_t*>(ctx_ptr), c_text, c_icl_prompt, c_params);
 
