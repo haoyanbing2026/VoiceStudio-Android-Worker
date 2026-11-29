@@ -92,6 +92,15 @@ bool write_codes_file(const std::string & path,
     return true;
 }
 
+static uint64_t codec_checksum(const int32_t * codes, size_t count) {
+    uint64_t h = 14695981039346656037ULL;
+    const auto * bytes = reinterpret_cast<const uint8_t *>(codes);
+    for (size_t i = 0; i < count * sizeof(int32_t); ++i) {
+        h ^= bytes[i]; h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 // Recovery reader: reject truncated, oversized or out-of-range codec data.
 bool read_codec_checkpoint(const std::string & path, std::vector<int32_t> & codes,
                            int32_t & frames, int32_t & reference_frames) {
@@ -101,12 +110,14 @@ bool read_codec_checkpoint(const std::string & path, std::vector<int32_t> & code
     in.seekg(0);
     uint32_t header[4] = {};
     if (!in.read(reinterpret_cast<char *>(header), sizeof(header))) return false;
-    if (header[0] != 0x56534331u || header[1] == 0 || header[1] > 16384 ||
+    if (header[0] != 0x56534332u || header[1] == 0 || header[1] > 16384 ||
         header[2] != 16 || header[3] >= header[1]) return false;
     const size_t count = (size_t)header[1] * header[2];
-    if (bytes != std::streamoff(sizeof(header) + count * sizeof(int32_t))) return false;
+    if (bytes != std::streamoff(sizeof(header) + count * sizeof(int32_t) + sizeof(uint64_t))) return false;
     codes.resize(count);
     if (!in.read(reinterpret_cast<char *>(codes.data()), count * sizeof(int32_t))) return false;
+    uint64_t checksum = 0;
+    if (!in.read(reinterpret_cast<char *>(&checksum), sizeof(checksum)) || checksum != codec_checksum(codes.data(), count)) return false;
     for (const auto code : codes) if (code < 0 || code >= 2048) return false;
     frames = (int32_t)header[1];
     reference_frames = (int32_t)header[3];
@@ -1577,6 +1588,8 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
             out.write(reinterpret_cast<const char *>(header), sizeof(header));
             out.write(reinterpret_cast<const char *>(decoder_code_data),
                       (size_t)decoder_frames * n_codebooks * sizeof(int32_t));
+            const uint64_t checksum = codec_checksum(decoder_code_data, (size_t)decoder_frames * n_codebooks);
+            out.write(reinterpret_cast<const char *>(&checksum), sizeof(checksum));
             out.close();
             if (!out || std::rename(tmp.c_str(), path.c_str()) != 0) {
                 result.error_msg = "Failed to save hybrid codec checkpoint";
