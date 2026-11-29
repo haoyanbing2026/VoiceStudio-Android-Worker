@@ -176,8 +176,8 @@ private object QwenModel {
         tokenizerName = "qwen-tokenizer-12hz-F16.gguf",
         talkerSizeBytes = 1_841_716_288L,
         tokenizerSizeBytes = 358_980_384L,
-        talkerUrl = null,
-        tokenizerUrl = null,
+        talkerUrl = "https://github.com/haoyanbing2026/VoiceStudio-Android-Worker/releases/download/fp16-models-v1/qwen-talker-0.6b-base-F16.gguf",
+        tokenizerUrl = "https://github.com/haoyanbing2026/VoiceStudio-Android-Worker/releases/download/fp16-models-v1/qwen-tokenizer-12hz-F16.gguf",
     )
     val variants = listOf(defaultVariant, fp16Variant)
     val fp16Hashes = mapOf(
@@ -1450,57 +1450,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         var completedBytes = 0L
         variant.files.forEachIndexed { index, file ->
             val target = File(modelDir, file.name)
-            if (target.isFile && target.length() >= file.sizeBytes) {
+            val expected = QwenModel.fp16Hashes[file.name]
+            fun valid(f: File): Boolean {
+                if (!f.isFile || f.length() != file.sizeBytes) return false
+                if (expected == null) return true
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                f.inputStream().use { input ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                    }
+                }
+                return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == expected
+            }
+            if (valid(target)) {
                 completedBytes += file.sizeBytes
                 return@forEachIndexed
             }
-            val url = file.url ?: error("${file.name} is a local experiment file. Use scripts/install_nvfp4_android.ps1 to sideload it.")
+            val url = file.url ?: error("No download URL for ${file.name}")
             val temp = File(modelDir, "${file.name}.download")
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 30_000
-                readTimeout = 30_000
-            }
-
-            connection.inputStream.use { input ->
-                temp.outputStream().use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var fileBytes = 0L
-                    var lastUpdate = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        fileBytes += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastUpdate > 250L) {
-                            lastUpdate = now
-                            val total = completedBytes + fileBytes
-                            _uiState.update {
-                                it.copy(
-                                    downloadBytes = total,
-                                    downloadProgress = total.toFloat() / variant.totalBytes.toFloat(),
-                                    status = "Downloading ${index + 1}/${variant.files.size}: ${file.name}",
-                                )
-                            }
+            var lastError: Exception? = null
+            for (attempt in 1..4) {
+                try {
+                    if (temp.length() > file.sizeBytes) temp.delete()
+                    if (temp.length() < file.sizeBytes) {
+                        val offset = temp.length()
+                        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = true
+                            connectTimeout = 30_000
+                            readTimeout = 30_000
+                            setRequestProperty("Accept-Encoding", "identity")
+                            if (offset > 0) setRequestProperty("Range", "bytes=$offset-")
                         }
+                        try {
+                            val code = connection.responseCode
+                            val append = code == 206 && offset > 0
+                            if (code != 200 && !append) error("HTTP $code")
+                            if (append) {
+                                val range = connection.getHeaderField("Content-Range") ?: ""
+                                require(range.startsWith("bytes $offset-") && range.endsWith("/${file.sizeBytes}")) { "Invalid resume range" }
+                            }
+                            var bytes = if (append) offset else 0L
+                            connection.inputStream.use { input ->
+                                java.io.FileOutputStream(temp, append).use { output ->
+                                    val buffer = ByteArray(256 * 1024)
+                                    var lastUpdate = 0L
+                                    while (true) {
+                                        val n = input.read(buffer)
+                                        if (n < 0) break
+                                        require(bytes + n <= file.sizeBytes) { "Unexpected model size" }
+                                        output.write(buffer, 0, n)
+                                        bytes += n
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastUpdate > 250L) {
+                                            lastUpdate = now
+                                            val total = completedBytes + bytes
+                                            _uiState.update { it.copy(downloadBytes = total, downloadProgress = total.toFloat() / variant.totalBytes.toFloat(), status = "Downloading ${index + 1}/${variant.files.size}: ${file.name}") }
+                                        }
+                                    }
+                                }
+                            }
+                        } finally { connection.disconnect() }
                     }
+                    if (temp.length() != file.sizeBytes) error("Incomplete model; resume required")
+                    _uiState.update { it.copy(status = "Verifying ${file.name}") }
+                    if (!valid(temp)) {
+                        temp.delete()
+                        error("Model SHA256 mismatch")
+                    }
+                    if (target.exists() && !target.delete()) error("Cannot replace invalid model")
+                    if (!temp.renameTo(target)) error("Cannot save verified model")
+                    lastError = null
+                    break
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    lastError = e
+                    _uiState.update { it.copy(status = "Download retry $attempt/4: ${file.name}") }
+                    if (attempt < 4) Thread.sleep(1500L * attempt)
                 }
             }
-            connection.disconnect()
-
-            if (temp.length() < file.sizeBytes) {
-                temp.delete()
-                error("Downloaded ${file.name} is incomplete")
-            }
-            if (target.exists() && !target.delete()) {
-                temp.delete()
-                error("Could not replace ${file.name}")
-            }
-            if (!temp.renameTo(target)) {
-                temp.delete()
-                error("Could not save ${file.name}")
-            }
+            lastError?.let { throw it }
             completedBytes += file.sizeBytes
         }
     }
@@ -2238,7 +2269,7 @@ private fun ModelPanel(
                 }
             }
             if (selectedVariant.id == "f16" && !state.modelReady) {
-                Text("Import the FP16 model ZIP using Restore models from backup below.")
+                Text("Download FP16 directly; interrupted downloads can be resumed. ZIP import remains available.")
             }
             if (state.downloading) {
                 LinearProgressIndicator(progress = { state.downloadProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
@@ -2248,12 +2279,12 @@ private fun ModelPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onDownload,
-                    enabled = !state.busy && !state.modelReady && selectedVariant.id != "f16",
+                    enabled = !state.busy && !state.modelReady,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (state.modelReady) "Model ready" else if (selectedVariant.id == "f16") "Import ZIP below" else "Download model")
+                    Text(if (state.modelReady) "Model ready" else "Download / resume")
                 }
                 OutlinedButton(
                     onClick = onLoad,
