@@ -83,6 +83,8 @@ class QwenEngine : AutoCloseable {
         else -> "NOT_STARTED"
     }
     private external fun nativeGetIclTermination(): Int
+    fun getTransformerStageMs(): DoubleArray = nativeGetTransformerStageMs()
+    private external fun nativeGetTransformerStageMs(): DoubleArray
 
     fun getLastError(): String? = nativeGetLastError(nativePtr)
 
