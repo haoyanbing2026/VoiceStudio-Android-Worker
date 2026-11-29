@@ -1,0 +1,52 @@
+name: A2.9 FP16 model preparation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: android-a2
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install conversion dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install huggingface_hub gguf safetensors numpy tqdm
+      - name: Convert official model
+        run: |
+          set -euo pipefail
+          hf download Qwen/Qwen3-TTS-12Hz-0.6B-Base --local-dir original
+          mkdir -p fp16
+          python external/qwen3-tts.cpp/scripts/convert_tts_to_gguf.py --input original --output fp16/qwen-talker-0.6b-base-F16.gguf --type f16
+          python external/qwen3-tts.cpp/scripts/convert_tokenizer_to_gguf.py --input original --output fp16/qwen-tokenizer-12hz-F16.gguf --type f16
+          python - <<'PY'
+          import gguf, pathlib, json, hashlib
+          report = {}
+          for path in sorted(pathlib.Path('fp16').glob('*.gguf')):
+              reader = gguf.GGUFReader(str(path))
+              counts = {}
+              for tensor in reader.tensors:
+                  kind = tensor.tensor_type.name
+                  counts[kind] = counts.get(kind, 0) + 1
+              assert counts.get('F16', 0) > 0 and set(counts) <= {'F16','F32'}, counts
+              with path.open('rb') as f:
+                  digest = hashlib.file_digest(f, 'sha256').hexdigest()
+              report[path.name] = {'bytes': path.stat().st_size, 'sha256': digest, 'tensor_types': counts}
+          assert len(report) == 2
+          pathlib.Path('fp16/manifest.json').write_text(json.dumps(report, indent=2))
+          print(json.dumps(report, indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: voicestudio-fp16-models
+          path: fp16/
+          compression-level: 0
+          retention-days: 14
