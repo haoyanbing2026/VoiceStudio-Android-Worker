@@ -133,10 +133,14 @@ add_library(qwen3_tts STATIC
     "${QWEN3_TTS_ROOT}/src/common/speaker_embedding_io.cpp"
     "${QWEN3_TTS_ROOT}/src/pipeline/pipeline_models.cpp"
     "${QWEN3_TTS_ROOT}/src/pipeline/pipeline_runtime.cpp"
-    "${QWEN3_TTS_ROOT}/src/pipeline/pipeline_synthesize.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/pipeline_synthesize.cpp"
     "${QWEN3_TTS_ROOT}/src/qwen3_tts.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/qwen3_tts_c.cpp"
 )
+option(VOICESTUDIO_A2_FULL_REFERENCE_DECODE "Use complete reference codec in buffered ICL" ON)
+if (VOICESTUDIO_A2_FULL_REFERENCE_DECODE)
+    target_compile_definitions(qwen3_tts PRIVATE VOICESTUDIO_A2_FULL_REFERENCE_DECODE)
+endif()
 target_include_directories(qwen3_tts PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
 target_link_libraries(qwen3_tts PUBLIC
     text_tokenizer
