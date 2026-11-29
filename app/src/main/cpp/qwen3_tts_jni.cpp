@@ -87,7 +87,10 @@ static jobject make_native_result(JNIEnv* env, qwen3_tts_result_t c_result) {
                           (jlong)c_result.decode_ms,
                           (jint)c_result.decode_frames,
                           (jlong)c_result.decode_samples,
-                          (jlong)c_result.decode_graph_compute_ms);
+                          (jlong)c_result.decode_graph_compute_ms,
+                          (jlong)c_result.tokenize_ms,
+                          (jlong)c_result.encode_ms,
+                          (jlong)c_result.generate_ms);
 }
 
 static void fill_params_from_java(JNIEnv* env, jobject params, qwen3_tts_params_t* c_params,
@@ -131,7 +134,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     g_result_class = reinterpret_cast<jclass>(env->NewGlobalRef(local_result_class));
     env->DeleteLocalRef(local_result_class);
 
-    g_result_constructor = env->GetMethodID(g_result_class, "<init>", "([FIZLjava/lang/String;JJIJJ)V");
+    g_result_constructor = env->GetMethodID(g_result_class, "<init>", "([FIZLjava/lang/String;JJIJJJJJ)V");
     if (g_result_constructor == nullptr) {
         LOGE("Could not find NativeResult constructor");
         return JNI_ERR;
