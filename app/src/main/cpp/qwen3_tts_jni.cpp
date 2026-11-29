@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <exception>
 #include "ggml.h"
 #include <cstdio>
 #include <cstdlib>
@@ -522,14 +523,29 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
     fill_params_from_java(env, params, &c_params, &j_instruction, &c_instruction, &j_speaker, &c_speaker);
 
     qwen3_tts::a2_termination = 0;
-    qwen3_tts_result_t c_result = qwen3_tts_synthesize_with_icl_prompt(
-        reinterpret_cast<qwen3_tts_context_t*>(ctx_ptr), c_text, c_icl_prompt, c_params);
+    qwen3_tts_result_t c_result{};
+    std::string native_error;
+    try {
+        c_result = qwen3_tts_synthesize_with_icl_prompt(
+            reinterpret_cast<qwen3_tts_context_t*>(ctx_ptr), c_text, c_icl_prompt, c_params);
+    } catch (const std::exception & e) {
+        native_error = e.what();
+        vs_ggml_log(GGML_LOG_LEVEL_ERROR, e.what(), nullptr);
+    } catch (...) {
+        native_error = "Unknown native inference exception";
+        vs_ggml_log(GGML_LOG_LEVEL_ERROR, native_error.c_str(), nullptr);
+    }
 
     env->ReleaseStringUTFChars(text, c_text);
     env->ReleaseStringUTFChars(icl_prompt_path, c_icl_prompt);
     if (c_instruction) env->ReleaseStringUTFChars(j_instruction, c_instruction);
     if (c_speaker) env->ReleaseStringUTFChars(j_speaker, c_speaker);
 
+    if (!native_error.empty()) {
+        jclass cls = env->FindClass("java/lang/IllegalStateException");
+        if (cls) env->ThrowNew(cls, native_error.c_str());
+        return nullptr;
+    }
     jobject result_obj = make_native_result(env, c_result);
     qwen3_tts_free_result(c_result);
     return result_obj;
