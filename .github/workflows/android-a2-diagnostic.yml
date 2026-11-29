@@ -1,0 +1,110 @@
+name: Android A2 Diagnostic Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Branch or commit to build (normally android-a2)"
+        required: true
+        default: "android-a2"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-a2:
+    name: Build A2 diagnostic APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout A2 source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          submodules: recursive
+
+      - name: Record build identity
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          {
+            echo "Requested ref: ${{ inputs.source_ref }}"
+            echo "Checked out commit: $(git rev-parse HEAD)"
+            echo "Submodules:"
+            git submodule status --recursive
+          } | tee artifacts/build-identity.txt
+
+      - name: Initialize build submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth=1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sdkmanager_bin="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager_bin" ]]; then
+            sdkmanager_bin="$(find "$sdk_root/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager_bin"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          "$sdkmanager_bin" --sdk_root="$sdk_root" --version
+          set +o pipefail
+          yes | "$sdkmanager_bin" --sdk_root="$sdk_root" --licenses
+          set -o pipefail
+          "$sdkmanager_bin" --sdk_root="$sdk_root" --install \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build release APK and capture full log
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease 2>&1 | tee artifacts/gradle-build.log
+
+      - name: Collect APK and checksums
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/apk
+          cp app/build/outputs/apk/release/app-release.apk artifacts/apk/voicestudio-android-a2-diagnostic-arm64-v8a.apk
+          sha256sum artifacts/apk/*.apk | tee artifacts/apk/SHA256SUMS.txt
+          ls -lh artifacts/apk
+
+      - name: Upload diagnostic APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicestudio-android-a2-diagnostic-apk
+          path: artifacts/apk/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicestudio-android-a2-build-logs
+          path: |
+            artifacts/build-identity.txt
+            artifacts/gradle-build.log
+          if-no-files-found: warn
+          retention-days: 14
