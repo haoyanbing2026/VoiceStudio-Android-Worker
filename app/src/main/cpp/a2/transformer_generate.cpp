@@ -4,12 +4,20 @@
 #include "transformer/transformer_sampling.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <vector>
 
 namespace qwen3_tts {
 thread_local int a2_termination = 0;
+thread_local double a26_stage_ms[4] = {};
+using a26_clock = std::chrono::steady_clock;
+struct A26StageTimer {
+    double & total;
+    a26_clock::time_point start = a26_clock::now();
+    ~A26StageTimer() { total += std::chrono::duration<double, std::milli>(a26_clock::now() - start).count(); }
+};
 
 
 bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
@@ -30,6 +38,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                               int32_t n_reference_codebooks,
                               const tts_code_frame_callback_t * frame_callback) {
     a2_termination = 1;
+    for (auto & value : a26_stage_ms) value = 0;
 #ifdef QWEN3_TTS_TIMING
     using clk = std::chrono::high_resolution_clock;
     tts_timing timing = {};
@@ -73,6 +82,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    { A26StageTimer stage{a26_stage_ms[0]};
     if (!transformer_internal::ops::build_prefill_graph(*this, text_tokens, n_tokens, speaker_embd, language_id,
                              prefill_embd, trailing_text_hidden, tts_pad_embed,
                              instruct_tokens, n_instruct_tokens,
@@ -80,6 +90,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                              reference_codes, n_reference_frames,
                              n_reference_codebooks)) {
         return false;
+    }
     }
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
@@ -131,8 +142,10 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    { A26StageTimer stage{a26_stage_ms[1]};
     if (!forward_prefill(prefill_embd.data(), prefill_len, 0, hidden_out, &logits)) {
         return false;
+    }
     }
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
@@ -240,11 +253,13 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
             impl_->use_coreml_code_predictor || trace_cfg.enabled;
         const float * predictor_hidden =
             (need_host_hidden_for_predictor && !last_hidden_.empty()) ? last_hidden_.data() : nullptr;
+    { A26StageTimer stage{a26_stage_ms[2]};
         if (!predict_codes_autoregressive(predictor_hidden, frame_codes[0], codes_1_15,
                                           temperature, top_k, top_p,
                                           sampling.seed, &sampling.subseq, frame)) {
             return false;
         }
+    }
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         timing.t_code_pred_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -290,10 +305,12 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
 #endif
         const bool read_hidden_after_step =
             impl_->use_coreml_code_predictor || trace_cfg.enabled;
+    { A26StageTimer stage{a26_stage_ms[3]};
         if (!forward_step_internal(nullptr, frame_codes.data(), trailing_row,
                                    n_past, logits, nullptr, read_hidden_after_step)) {
             return false;
         }
+    }
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         timing.t_talker_forward_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
