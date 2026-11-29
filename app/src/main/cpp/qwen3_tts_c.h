@@ -45,6 +45,10 @@ typedef struct {
     int32_t success;        // Use int32
     char* error_msg;
     int64_t t_total_ms;
+    int64_t decode_ms;
+    int32_t decode_frames;
+    int64_t decode_samples;
+    int64_t decode_graph_compute_ms;
 } qwen3_tts_result_t;
 
 typedef struct {
