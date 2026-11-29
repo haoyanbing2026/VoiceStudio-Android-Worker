@@ -906,8 +906,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     audit.put("sample_rate", outcome.sampleRate)
                                     audit.put("sample_count", outcome.audio?.size ?: 0)
                                     audit.put("time_ms", outcome.timeMs)
+                                    audit.put("decode_ms", outcome.decodeMs)
                                     audit.put("decode_frames", outcome.decodeFrames)
                                     audit.put("decode_samples", outcome.decodeSamples)
+                                    audit.put("decode_graph_compute_ms", outcome.decodeGraphComputeMs)
+                                    audit.put("decode_metrics_status", when {
+                                        !outcome.success -> "not_applicable_native_failure"
+                                        outcome.decodeFrames > 0 && outcome.decodeSamples > 0 -> "valid"
+                                        else -> "missing_from_native_result"
+                                    })
                                     audit.put("eos_status", native.getIclTermination())
                                     saveIclAudit(audit)
                                 }
