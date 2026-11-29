@@ -354,7 +354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshModelState()
         readIclAudit()?.let { audit ->
             val path = audit.optString("codec_checkpoint_path")
-            if (path.isNotBlank() && File(path).isFile) {
+            if (path.isNotBlank() && File(path).isFile && audit.optString("application_status") != "saved") {
                 _uiState.update { it.copy(status = "Interrupted audio available: open Settings to recover on CPU") }
             }
         }
@@ -676,6 +676,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val audit = readIclAudit() ?: run {
             _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
+            return
+        }
+        if (!probe && audit.optString("application_status") == "saved") {
+            _uiState.update { it.copy(status = "Audio already saved; use Vulkan probe for testing") }
             return
         }
         val path = audit.optString("codec_checkpoint_path")
@@ -1856,7 +1860,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             audit?.let {
                 updateIclFinal(it, "saved", file.name)
-                it.optString("codec_checkpoint_path").takeIf { path -> path.isNotBlank() }?.let { path -> File(path).delete() }
+                it.optString("codec_checkpoint_path").takeIf { path -> path.isNotBlank() }?.let { path ->
+                    val retained = File(path)
+                    if (retained.isFile) {
+                        retained.parentFile?.listFiles()?.filter { old ->
+                            old.isFile && old.name.matches(Regex("hybrid-[0-9a-fA-F-]{36}\\\\.codec")) &&
+                                old.absolutePath != retained.absolutePath
+                        }?.forEach { old ->
+                            if (old.delete()) File(old.absolutePath + ".stages").delete()
+                        }
+                    }
+                }
                 if (voiceName == "Recovered Full ICL") _uiState.update { state -> state.copy(status = "Recovered audio saved to history") }
             }
             } catch (e: kotlinx.coroutines.CancellationException) {
