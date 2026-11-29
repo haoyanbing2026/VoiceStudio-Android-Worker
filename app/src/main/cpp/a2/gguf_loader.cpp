@@ -465,6 +465,41 @@ bool load_tensor_data_from_file(
         }
     }
     
+    ggml_backend_synchronize(backend);
+    if (!ggml_backend_buffer_is_host(buffer)) {
+        constexpr size_t block=64*1024;
+        std::vector<uint8_t> expected(block), actual(block);
+        for(int64_t i=0;i<n_tensors;++i) {
+            const char * name=gguf_get_tensor_name(ctx,i);
+            if(std::strncmp(name,"tok_dec.vq_",11)!=0) continue;
+            auto it=tensors.find(name);
+            if(it==tensors.end()) continue;
+            auto * t=it->second;
+            const size_t offset=data_offset+gguf_get_tensor_offset(ctx,i);
+#ifdef _WIN32
+            const int seek_result=_fseeki64(f,(int64_t)offset,SEEK_SET);
+#else
+            const int seek_result=fseek(f,offset,SEEK_SET);
+#endif
+            bool ok=seek_result==0;
+            size_t pos=0;
+            for(;ok && pos<ggml_nbytes(t);pos+=block) {
+                size_t len=std::min(block,ggml_nbytes(t)-pos);
+                ok=fread(expected.data(),1,len,f)==len;
+                if(ok) {
+                    ggml_backend_tensor_get(t,actual.data(),pos,len);
+                    ok=std::memcmp(expected.data(),actual.data(),len)==0;
+                }
+                if(!ok) break;
+            }
+            if(!ok) {
+                error_msg="Vulkan VQ final verification failed: "+std::string(name)+" offset="+std::to_string(pos);
+                fclose(f);
+                ggml_backend_free(backend);
+                return false;
+            }
+        }
+    }
     fclose(f);
     ggml_backend_synchronize(backend);
     ggml_backend_free(backend);
