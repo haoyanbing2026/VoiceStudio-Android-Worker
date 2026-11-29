@@ -146,6 +146,59 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     decoder_stage("GRAPH_COMPUTE_END", n_frames);
     timing.graph_compute_ms = now_ms() - t_compute_start;
 
+    if (state.backend_cpu && std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+        ggml_backend_sched_synchronize(state.sched);
+        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+            auto * t = ggml_graph_node(gf, i);
+            if (!(t->flags & GGML_TENSOR_FLAG_OUTPUT)) continue;
+            const char * name = t->name;
+            const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+            FILE * f = std::fopen(path, "a");
+            if (!f) continue;
+            std::fprintf(f, "%lld TENSOR_BEGIN %s type=%d bytes=%zu backend=%s\n",
+                (long long)now_ms(), name, (int)t->type, ggml_nbytes(t),
+                ggml_backend_sched_get_tensor_backend(state.sched,t)==state.backend ? "GPU" : "CPU_OR_OTHER");
+            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+            if (!t->buffer || !ggml_is_contiguous(t) ||
+                (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16)) {
+                decoder_stage("TENSOR_LAYOUT_SKIPPED", i);
+                continue;
+            }
+            const size_t count = (size_t)ggml_nelements(t);
+            const size_t unit = t->type == GGML_TYPE_F32 ? sizeof(float) : sizeof(ggml_fp16_t);
+            if (!count || count > 67108864 || ggml_nbytes(t) != count * unit) {
+                decoder_stage("TENSOR_SIZE_SKIPPED", i);
+                continue;
+            }
+            std::vector<float> fp32(16384);
+            std::vector<ggml_fp16_t> fp16(16384);
+            size_t nan_count=0, inf_count=0, finite_count=0;
+            double sumsq=0, peak=0;
+            for (size_t off=0; off<count; off+=16384) {
+                size_t n=std::min((size_t)16384,count-off);
+                if (t->type==GGML_TYPE_F32)
+                    ggml_backend_tensor_get(t,fp32.data(),off*unit,n*unit);
+                else {
+                    ggml_backend_tensor_get(t,fp16.data(),off*unit,n*unit);
+                    for(size_t j=0;j<n;++j) fp32[j]=ggml_fp16_to_fp32(fp16[j]);
+                }
+                for(size_t j=0;j<n;++j) {
+                    double v=fp32[j];
+                    if(std::isnan(v)) ++nan_count;
+                    else if(!std::isfinite(v)) ++inf_count;
+                    else { ++finite_count; sumsq+=v*v; peak=std::max(peak,std::abs(v)); }
+                }
+            }
+            f=std::fopen(path,"a");
+            if(f) {
+                std::fprintf(f,"%lld TENSOR_END %s count=%zu nan=%zu inf=%zu peak=%.9g rms=%.9g\n",
+                    (long long)now_ms(),name,count,nan_count,inf_count,peak,
+                    finite_count ? std::sqrt(sumsq/finite_count) : 0.0);
+                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+            }
+        }
+    }
+
     struct ggml_tensor * audio_tensor = state.decode_audio_tensor;
     if (!audio_tensor) {
         error_msg = "Failed to find audio tensor";
