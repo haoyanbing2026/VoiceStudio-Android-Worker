@@ -52,6 +52,11 @@ void configure_cpu_backend_threads(ggml_backend_t backend) {
 }
 
 ggml_backend_t init_backend_by_type(enum ggml_backend_dev_type type) {
+    #ifdef QWEN3_TTS_VULKAN_ENABLED
+    if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+        return ggml_backend_vk_get_device_count() > 0 ? ggml_backend_vk_init(0) : nullptr;
+    }
+#endif
     ggml_backend_t backend = ggml_backend_init_by_type(type, nullptr);
     if (type == GGML_BACKEND_DEVICE_TYPE_CPU) {
         configure_cpu_backend_threads(backend);
@@ -338,7 +343,7 @@ bool load_tensor_data_from_file(
     }
     if (!backend) {
         if (preference == backend_preference::cuda) {
-            error_msg = "CUDA backend was requested but could not be initialized for GGUF tensor loader";
+            error_msg = "GPU backend was requested but could not be initialized for GGUF tensor loader";
         } else if (preference == backend_preference::cpu) {
             error_msg = "CPU backend could not be initialized for GGUF tensor loader";
         } else {
