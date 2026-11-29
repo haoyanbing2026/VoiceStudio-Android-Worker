@@ -7,6 +7,10 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_qwen_tts_studio_engine_QwenEn
 }
 #include "qwen3_tts_c.h"
 #include <string>
+namespace qwen3_tts { extern thread_local std::string a294_eos_trace; }
+extern "C" JNIEXPORT jstring JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetEosTrace(JNIEnv* env, jobject) {
+    return env->NewStringUTF(qwen3_tts::a294_eos_trace.c_str());
+}
 #include <vector>
 #include <cstdio>
 #include <cstring>
