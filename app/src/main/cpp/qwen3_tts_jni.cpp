@@ -1,4 +1,9 @@
-namespace qwen3_tts { extern thread_local int a2_termination; }
+namespace qwen3_tts { extern thread_local int a2_termination; extern thread_local double a26_stage_ms[4]; }
+extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetTransformerStageMs(JNIEnv* env, jobject) {
+    auto result = env->NewDoubleArray(4);
+    if (result) env->SetDoubleArrayRegion(result, 0, 4, qwen3_tts::a26_stage_ms);
+    return result;
+}
 #include <jni.h>
 #include "qwen3_tts_c.h"
 #include <string>
