@@ -98,7 +98,7 @@ target_link_libraries(tts_transformer PUBLIC Threads::Threads)
 add_library(audio_tokenizer_encoder STATIC
     "${QWEN3_TTS_ROOT}/src/audio_tokenizer_encoder.cpp"
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_frontend.cpp"
-    "${QWEN3_TTS_ROOT}/src/encoder/encoder_graph.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/encoder_graph.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/encoder_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_runtime.cpp"
     "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
