@@ -1039,6 +1039,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 audit.put("tokenize_ms", outcome.tokenizeMs)
                                 audit.put("encode_ms", outcome.encodeMs)
                                 audit.put("generate_ms", outcome.generateMs)
+                                audit.put("eos_trace", native.getEosTrace())
                                 val stages = native.getTransformerStageMs()
                                 if (outcome.success && stages.size == 4) {
                                     audit.put("transformer_stages_ms", org.json.JSONObject()
