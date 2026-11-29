@@ -759,6 +759,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(text = value) }
     }
 
+    fun selectBackend(id: String) {
+        if (_uiState.value.busy || _uiState.value.downloading || _uiState.value.selectedBackendId == id) return
+        val option = backendOptions.firstOrNull { it.id == id } ?: return
+        stopAudio()
+        engine?.close()
+        engine = null
+        _uiState.update { it.copy(selectedBackendId = option.id, loaded = false,
+            activeBackendName = null, error = null, status = "Selected ${option.label}; load model") }
+    }
+
     fun updateCpuThreads(value: Int) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(selectedCpuThreads = value, cpuThreads = value) }
@@ -2016,6 +2026,7 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         RuntimePanel(
             state = state,
             onCpuThreadsChange = viewModel::updateCpuThreads,
+            onBackendChange = viewModel::selectBackend,
         )
     }
 }
@@ -2230,6 +2241,7 @@ private fun ModelPanel(
 private fun RuntimePanel(
     state: QwenTtsUiState,
     onCpuThreadsChange: (Int) -> Unit,
+    onBackendChange: (String) -> Unit,
 ) {
     ElevatedCard(colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2238,10 +2250,18 @@ private fun RuntimePanel(
                 Text("Performance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             }
             Text(
-                "CPU backend",
+                "Active backend: " + (state.activeBackendName ?: "Not loaded"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                backendOptions.forEach { option ->
+                    FilterChip(selected = state.selectedBackendId == option.id,
+                        onClick = { onBackendChange(option.id) },
+                        enabled = !state.busy && !state.downloading,
+                        label = { Text(option.label) })
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(4, 6).forEach { threads ->
                     FilterChip(
