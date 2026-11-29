@@ -236,6 +236,25 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
             }
         }
         ggml_backend_tensor_set(inp_mask, mask.data(), 0, mask.size() * sizeof(ggml_fp16_t));
+        if (std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
+            ggml_backend_synchronize(impl_->state.backend);
+            std::vector<ggml_fp16_t> actual(mask.size());
+            ggml_backend_tensor_get(inp_mask, actual.data(), 0, actual.size()*sizeof(ggml_fp16_t));
+            size_t mismatch = 0;
+            for (size_t i = 0; i < mask.size(); ++i) if (actual[i] != mask[i]) ++mismatch;
+            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f = std::fopen(path, "a")) {
+                    std::fprintf(f, "ATTENTION_MASK_COMPARE pos=%d tokens=%d keys=%d count=%zu mismatch=%zu\n",
+                        n_past, n_tokens, n_kv_pad, mask.size(), mismatch);
+                    std::fclose(f);
+                }
+            }
+            if (mismatch) {
+                error_msg_ = "Attention mask upload mismatch";
+                ggml_backend_sched_reset(impl_->state.sched);
+                return false;
+            }
+        }
     }
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
