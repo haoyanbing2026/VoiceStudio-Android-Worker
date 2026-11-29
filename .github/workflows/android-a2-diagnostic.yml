@@ -17,18 +17,26 @@ jobs:
     name: Build A2 diagnostic APK
     runs-on: ubuntu-latest
     steps:
+      - name: Require trusted build ref
+        env:
+          REQUESTED_REF: ${{ inputs.source_ref }}
+        run: test "$REQUESTED_REF" = android-a2
+
       - name: Checkout A2 source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: android-a2
+          persist-credentials: false
           submodules: recursive
 
       - name: Record build identity
+        env:
+          REQUESTED_REF: ${{ inputs.source_ref }}
         shell: bash
         run: |
           mkdir -p artifacts
           {
-            echo "Requested ref: ${{ inputs.source_ref }}"
+            echo "Requested ref: $REQUESTED_REF"
             echo "Checked out commit: $(git rev-parse HEAD)"
             echo "Submodules:"
             git submodule status --recursive
@@ -72,7 +80,26 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare fixed signing key
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.VS_SIGNING_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.VS_SIGNING_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VS_SIGNING_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.VS_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" && test -n "$STORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD" || { echo "::error::Stable signing secrets missing"; exit 1; }
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/voicestudio-release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/voicestudio-release.jks" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
+
       - name: Build release APK and capture full log
+        env:
+          VS_SIGNING_STORE: ${{ runner.temp }}/voicestudio-release.jks
+          VS_SIGNING_STORE_PASSWORD: ${{ secrets.VS_SIGNING_STORE_PASSWORD }}
+          VS_SIGNING_KEY_ALIAS: ${{ secrets.VS_SIGNING_KEY_ALIAS }}
+          VS_SIGNING_KEY_PASSWORD: ${{ secrets.VS_SIGNING_KEY_PASSWORD }}
         shell: bash
         run: |
           set -o pipefail
@@ -86,6 +113,17 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts/apk
           cp app/build/outputs/apk/release/app-release.apk artifacts/apk/voicestudio-android-a2-diagnostic-arm64-v8a.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs artifacts/apk/*.apk | tee artifacts/apk/signing-certificate.txt
+          actual_fingerprint="$(sed -n 's/.*certificate SHA-256 digest: //p' artifacts/apk/signing-certificate.txt | head -n 1 | tr '[:upper:]' '[:lower:]' | tr -d ':')"
+          expected_fingerprint="2c13d1eda279f082348b91e8c579d9a62054e3e8e81ba4a5d6f431caa0cb3b7f"
+          test -n "$actual_fingerprint"
+          if [[ "$actual_fingerprint" != "$expected_fingerprint" ]]; then
+            echo "::error::APK signing certificate does not match the pinned VoiceStudio release certificate"
+            echo "Expected SHA-256: $expected_fingerprint"
+            echo "Actual SHA-256: $actual_fingerprint"
+            exit 1
+          fi
+          echo "Pinned signing certificate verified: $actual_fingerprint"
           sha256sum artifacts/apk/*.apk | tee artifacts/apk/SHA256SUMS.txt
           ls -lh artifacts/apk
 
@@ -108,3 +146,7 @@ jobs:
             artifacts/gradle-build.log
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/voicestudio-release.jks"
