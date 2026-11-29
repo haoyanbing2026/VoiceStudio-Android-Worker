@@ -658,6 +658,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return this
     }
 
+    fun backupSession(uri: Uri) = transferSession(uri, false)
+    fun restoreSessionBackup(uri: Uri) = transferSession(uri, true)
+
+    private fun transferSession(uri: Uri, restore: Boolean) {
+        if (_uiState.value.busy || _uiState.value.downloading) return
+        val snapshot = _uiState.value
+        saveSession(snapshot)
+        _uiState.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = getApplication<Application>().contentResolver
+                    if (!restore) {
+                        val json = org.json.JSONObject()
+                        sessionPrefs.all.forEach { (key, value) -> json.put(key, value) }
+                        json.remove("iclWav")
+                        json.remove("selectedVoiceId")
+                        java.util.zip.ZipOutputStream(resolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")).use { zip ->
+                            zip.putNextEntry(java.util.zip.ZipEntry("session.json"))
+                            zip.write(json.toString().toByteArray(Charsets.UTF_8))
+                            zip.closeEntry()
+                            snapshot.iclWav?.let { path ->
+                                zip.putNextEntry(java.util.zip.ZipEntry("reference.wav"))
+                                File(path).inputStream().use { it.copyTo(zip) }
+                                zip.closeEntry()
+                            }
+                        }
+                        null
+                    } else {
+                        var json: org.json.JSONObject? = null
+                        var wav: File? = null
+                        try {
+                            java.util.zip.ZipInputStream(resolver.openInputStream(uri) ?: error("Cannot open backup")).use { zip ->
+                                while (true) {
+                                    val entry = zip.nextEntry ?: break
+                                    when (entry.name) {
+                                        "session.json" -> {
+                                            require(json == null)
+                                            val bytes = zip.readNBytes(2 * 1024 * 1024 + 1)
+                                            require(bytes.size <= 2 * 1024 * 1024)
+                                            json = org.json.JSONObject(bytes.toString(Charsets.UTF_8))
+                                        }
+                                        "reference.wav" -> {
+                                            require(wav == null)
+                                            val dir = File(getApplication<Application>().filesDir, "a1-reference").apply { mkdirs() }
+                                            val file = File.createTempFile("restored-", ".wav", dir)
+                                            wav = file
+                                            file.outputStream().use { out ->
+                                                val buf = ByteArray(65536)
+                                                var total = 0L
+                                                while (true) {
+                                                    val n = zip.read(buf)
+                                                    if (n < 0) break
+                                                    total += n
+                                                    require(total <= 64L * 1024 * 1024)
+                                                    out.write(buf, 0, n)
+                                                }
+                                            }
+                                            val h = file.inputStream().use { it.readNBytes(12) }
+                                            require(file.length() >= 44 && String(h, 0, 4, Charsets.US_ASCII) == "RIFF" && String(h, 8, 4, Charsets.US_ASCII) == "WAVE")
+                                        }
+                                        else -> error("Unknown session backup entry")
+                                    }
+                                    zip.closeEntry()
+                                }
+                            }
+                            val data = json ?: error("Missing session settings")
+                            val edit = sessionPrefs.edit().clear()
+                            val keys = setOf("iclText","samplingProfile","temperatureText","topKText","topPText","repetitionText","seedText","audioTokensText","text","selectedModelId","selectedBackendId")
+                            keys.forEach { key -> if (data.has(key)) edit.putString(key, data.getString(key)) }
+                            listOf("selectedCpuThreads","selectedLanguageId").forEach { key -> if (data.has(key)) edit.putInt(key, data.getInt(key)) }
+                            if (data.has("useIcl")) edit.putBoolean("useIcl", data.getBoolean("useIcl"))
+                            edit.putString("iclWav", wav?.absolutePath)
+                            check(edit.commit()) { "Cannot save restored settings" }
+                            restoreSession(QwenTtsUiState())
+                        } catch (e: Throwable) {
+                            wav?.delete()
+                            throw e
+                        }
+                    }
+                }
+            }
+            result.onSuccess { restored ->
+                if (restored != null) {
+                    stopAudio()
+                    engine?.close()
+                    engine = null
+                    _uiState.value = restored
+                    refreshModelState()
+                }
+            }
+            _uiState.update { it.copy(busy = false, status = if (result.isSuccess) "Session backup operation complete" else "Session backup failed", error = result.exceptionOrNull()?.message) }
+        }
+    }
+
     fun backupModel(uri: Uri) = transferModelArchive(uri, false)
     fun restoreModel(uri: Uri) = transferModelArchive(uri, true)
 
@@ -2136,6 +2231,12 @@ private fun SettingsScreen(viewModel: MainViewModel) {
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         uri -> if (uri != null) viewModel.restoreModel(uri)
     }
+    val sessionBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        uri -> if (uri != null) viewModel.backupSession(uri)
+    }
+    val sessionRestoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        uri -> if (uri != null) viewModel.restoreSessionBackup(uri)
+    }
     val referenceAuditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         uri -> if (uri != null) viewModel.exportReferenceEncoding(uri)
     }
@@ -2184,6 +2285,10 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Restore models from backup") }
+        OutlinedButton(onClick = { sessionBackupLauncher.launch("voicestudio-session.zip") },
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Back up settings + reference audio") }
+        OutlinedButton(onClick = { sessionRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Restore settings + reference audio") }
         RuntimePanel(
             state = state,
             onCpuThreadsChange = viewModel::updateCpuThreads,
