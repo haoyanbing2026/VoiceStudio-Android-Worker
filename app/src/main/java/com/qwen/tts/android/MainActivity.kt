@@ -297,6 +297,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState = _uiState.asStateFlow()
 
     private var engine: QwenEngine? = null
+    @Volatile private var nativeDeviceLost = false
     private var generatedAudio: FloatArray? = null
     private var playJob: Job? = null
     private var operationTickerJob: Job? = null
@@ -1353,6 +1354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 outcome
                             } catch (e: Throwable) {
+                                if (e.message.orEmpty().contains("DeviceLost", ignoreCase = true) || e.message.orEmpty().contains("VK_ERROR_DEVICE_LOST", ignoreCase = true)) nativeDeviceLost = true
                                 runCatching {
                                     audit.put("status", "exception").put("error", e.message ?: "Unknown error")
                                     saveIclAudit(audit)
@@ -1364,9 +1366,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     } finally {
                         _uiState.update {
-                            it.copy(activeBackendName = native.getActiveBackendName()?.takeIf { name -> name.isNotBlank() })
+                            it.copy(activeBackendName = if (nativeDeviceLost) null else native.getActiveBackendName()?.takeIf { name -> name.isNotBlank() })
                         }
-                        native.setProgressCallback(null)
+                        if (!nativeDeviceLost) native.setProgressCallback(null)
                     }
                 }
             }
@@ -1427,7 +1429,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             busy = false,
-                            status = "Synthesis failed",
+                            loaded = if (nativeDeviceLost) false else it.loaded,
+                            status = if (nativeDeviceLost) "Vulkan device lost; restart app" else "Synthesis failed",
                             error = throwable.message ?: "Synthesis failed",
                         )
                     }
@@ -1639,6 +1642,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun ensureEngineLoaded(variant: ModelVariant): QwenEngine {
+        check(!nativeDeviceLost) { "Vulkan device lost; restart app before further inference" }
+
         val native = engine ?: QwenEngine().also { engine = it }
         val backend = selectedBackendOption()
         if (!native.setBackendPreference(backend.preference)) {
