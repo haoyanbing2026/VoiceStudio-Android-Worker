@@ -81,7 +81,7 @@ add_library(tts_transformer STATIC
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_graph_talker.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_loader_metadata.cpp"
-    "${QWEN3_TTS_ROOT}/src/transformer/transformer_loader_tensors.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_loader_tensors.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_runtime.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_runtime_code_pred.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_generate.cpp"
@@ -99,7 +99,7 @@ add_library(audio_tokenizer_encoder STATIC
     "${QWEN3_TTS_ROOT}/src/audio_tokenizer_encoder.cpp"
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_frontend.cpp"
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_graph.cpp"
-    "${QWEN3_TTS_ROOT}/src/encoder/encoder_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/encoder_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_runtime.cpp"
     "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
 )
