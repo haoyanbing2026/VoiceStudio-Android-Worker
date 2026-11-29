@@ -672,7 +672,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun recoverInterruptedAudio() = runCodecRecovery(false)
     fun probeInterruptedCodecVulkan() = runCodecRecovery(true)
 
-    private fun runCodecRecovery(probe: Boolean) {
+    fun probeInterruptedCodecCpu() = runCodecRecovery(true, true)
+
+    private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val audit = readIclAudit() ?: run {
             _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
@@ -694,7 +696,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         stopAudio()
         engine?.close()
         engine = null
-        _uiState.update { it.copy(busy = true, loaded = false, status = if (probe) "Testing Vulkan decoder" else "Recovering audio on CPU", error = null) }
+        _uiState.update { it.copy(busy = true, loaded = false, status = if (cpuProbe) "Testing CPU reference decoder" else if (probe) "Testing Vulkan decoder" else "Recovering audio on CPU", error = null) }
         viewModelScope.launch {
             val started = SystemClock.elapsedRealtime()
             val stageFile = File(path + ".stages")
@@ -709,7 +711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }.getOrDefault("Validating")
                     }
                     val seconds = (SystemClock.elapsedRealtime() - started) / 1000
-                    _uiState.update { it.copy(status = "${if (probe) "Vulkan probe" else "CPU recovery"}: $stage ($seconds s)") }
+                    _uiState.update { it.copy(status = "${if (cpuProbe) "CPU reference probe" else if (probe) "Vulkan probe" else "CPU recovery"}: $stage ($seconds s)") }
                     kotlinx.coroutines.delay(1000)
                 }
             }
@@ -720,11 +722,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     require(java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) } == audit.optString("text_sha256")) { "Text identity mismatch" }
                     val native = QwenEngine()
                     try {
-                        check(native.setBackendPreference(if (probe) QwenEngine.BACKEND_GPU else QwenEngine.BACKEND_CPU))
+                        check(native.setBackendPreference(if (probe && !cpuProbe) QwenEngine.BACKEND_GPU else QwenEngine.BACKEND_CPU))
                         native.setCpuThreads(selectedCpuThreadCount())
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
                         try {
-                            if (probe) android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
+                            if (probe) {
+                                File(path + ".stages").appendText("\nPROBE_BACKEND ${if (cpuProbe) "CPU" else "VULKAN"}\n")
+                                android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
+                            }
                             native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
                         } finally {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
@@ -736,7 +741,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ticker.cancel()
             result.fold(onSuccess = { audio ->
                 if (probe) {
-                    _uiState.update { it.copy(busy = false, status = "Vulkan probe succeeded: ${audio.size} samples; checkpoint retained") }
+                    _uiState.update { it.copy(busy = false, status = "${if (cpuProbe) "CPU reference" else "Vulkan"} probe succeeded: ${audio.size} samples; checkpoint retained") }
                     return@fold
                 }
                 lastIclAudit = audit
@@ -2401,6 +2406,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         state.error?.let { Text(it) }
         OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
+        OutlinedButton(onClick = viewModel::probeInterruptedCodecCpu,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Test saved codec on CPU (reference)") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecVulkan,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Test saved codec on Vulkan (experimental)") }
         OutlinedButton(onClick = { sessionBackupLauncher.launch("voicestudio-session.zip") },
