@@ -1,0 +1,29 @@
+name: Publish existing FP16 models
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 46254117771
+          name: voicestudio-fp16-models
+          path: fp16
+      - name: Verify exact model hashes
+        run: |
+          cd fp16
+          printf '%s\n' 'bae084a424e9eb64982573d1bd6cc559b125e186442e0d8d0bd03f933a7d0b12  qwen-talker-0.6b-base-F16.gguf' '22b6114e83ca845ed3cfe43e7af155800f42c6c95c8a3366887d77354959992b  qwen-tokenizer-12hz-F16.gguf' | sha256sum -c -
+      - name: Publish verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=fp16-models-v1
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --target "${GITHUB_SHA}" --title "VoiceStudio FP16 models" --notes "Verified original FP16 model files from run 46254117771."
+          gh release upload "$tag" fp16/qwen-talker-0.6b-base-F16.gguf fp16/qwen-tokenizer-12hz-F16.gguf --clobber
