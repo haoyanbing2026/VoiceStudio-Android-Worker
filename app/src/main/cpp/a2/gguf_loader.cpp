@@ -93,6 +93,8 @@ ggml_backend_t init_preferred_backend(const char * component_name, std::string *
             fprintf(stderr, "  Hybrid decoder backend: %s\n", backend_name(decoder).c_str());
             return decoder;
         }
+        if (error_msg) *error_msg = "Hybrid Vulkan decoder initialization failed; select CPU mode";
+        return nullptr;
     }
 #endif
     if (shared.backend) {
@@ -247,7 +249,11 @@ int32_t get_compiled_backend_mask() {
 }
 
 std::string get_active_backend_name() {
-    return get_shared_backend_state().active_backend_name;
+    const auto & shared = get_shared_backend_state();
+    if (shared.backend && shared.preference == backend_preference::auto_select) {
+        return shared.active_backend_name + " (Hybrid generation; Vulkan decoder requested)";
+    }
+    return shared.active_backend_name;
 }
 
 bool GGUFLoader::open(const std::string & path) {
@@ -345,14 +351,13 @@ bool load_tensor_data_from_file(
                 break;
             }
         }
-        if (decoder_only && ggml_backend_vk_get_device_count() > 0) {
+        if (decoder_only) {
             preferred_backend_type = GGML_BACKEND_DEVICE_TYPE_GPU;
         }
     }
 #endif
     ggml_backend_t backend = init_backend_by_type(preferred_backend_type);
-    const bool allow_fallback = preference == backend_preference::auto_select &&
-        preferred_backend_type != GGML_BACKEND_DEVICE_TYPE_CPU;
+    const bool allow_fallback = false; // Hybrid weights must match the selected compute device.
     if (!backend && allow_fallback) {
         if (preferred_backend_type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
             backend = init_backend_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
