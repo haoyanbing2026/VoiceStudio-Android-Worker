@@ -22,6 +22,23 @@ void vs_gpu_stage(const char * stage) {
 }
 }
 
+namespace {
+void vs_talker_schedule(ggml_cgraph * graph, ggml_backend_sched_t sched, ggml_backend_t primary) {
+    const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+    if (!path) return;
+    FILE * f = std::fopen(path, "a");
+    if (!f) return;
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        auto * t = ggml_graph_node(graph, i);
+        auto assigned = ggml_backend_sched_get_tensor_backend(sched, t);
+        std::fprintf(f, "TALKER_NODE %d %s op=%s backend=%s primary_support=%d shape=%lld,%lld,%lld,%lld\n",
+            i, t->name, ggml_op_name(t->op), assigned ? ggml_backend_name(assigned) : "UNASSIGNED",
+            (int)ggml_backend_supports_op(primary,t),
+            (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2], (long long)t->ne[3]);
+    }
+    std::fflush(f); fsync(fileno(f)); std::fclose(f);
+}
+}
 namespace qwen3_tts {
 
 bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_tokens,
@@ -124,6 +141,7 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
         }
         vs_gpu_stage("prefill_forward HOST_OUTPUT_VALID");
     }
+    if (impl_->state.backend_cpu) vs_talker_schedule(gf, impl_->state.sched, impl_->state.backend);
     vs_gpu_stage("prefill_forward ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
