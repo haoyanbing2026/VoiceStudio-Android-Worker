@@ -31,11 +31,10 @@ class QwenEngine : AutoCloseable {
         val decodeFrames: Int,
         val decodeSamples: Long,
         val decodeGraphComputeMs: Long,
-    ) {
-        val tokenizeMs: Long = 0L
-        val encodeMs: Long = 0L
-        val generateMs: Long = 0L
-    }
+        val tokenizeMs: Long,
+        val encodeMs: Long,
+        val generateMs: Long,
+    )
 
     class NativeCapabilities(
         val loaded: Boolean,
