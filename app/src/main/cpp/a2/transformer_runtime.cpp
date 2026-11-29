@@ -196,6 +196,22 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
             fprintf(stderr, "  ERROR: inp_mrope_pos write out of bounds! nbytes=%zu, write=%zu\n", ggml_nbytes(inp_mrope_pos), write_size);
         }
         ggml_backend_tensor_set(inp_mrope_pos, positions.data(), 0, write_size);
+        if (std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
+            ggml_backend_synchronize(impl_->state.backend);
+            std::vector<int32_t> actual(positions.size());
+            ggml_backend_tensor_get(inp_mrope_pos, actual.data(), 0, write_size);
+            if (actual != positions) {
+                error_msg_ = "MROPE position upload mismatch";
+                ggml_backend_sched_reset(impl_->state.sched);
+                return false;
+            }
+            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f = std::fopen(path, "a")) {
+                    std::fprintf(f, "MROPE_INPUT_VERIFIED pos=%d tokens=%d axes=4\n", n_past, n_tokens);
+                    std::fclose(f);
+                }
+            }
+        }
     }
 
     struct ggml_tensor * inp_mask = ggml_graph_get_tensor(gf, "inp_mask");
