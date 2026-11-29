@@ -86,6 +86,10 @@ static qwen3_tts_result_t convert_result(const qwen3_tts::tts_result& res) {
         r.error_msg = nullptr;
     }
     r.t_total_ms = res.t_total_ms;
+    r.decode_ms = res.t_decode_ms;
+    r.decode_frames = res.decode_frames;
+    r.decode_samples = res.decode_samples;
+    r.decode_graph_compute_ms = res.t_decode_graph_compute_ms;
     return r;
 }
 
