@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace qwen3_tts {
@@ -121,6 +124,56 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                                                         (size_t) cfg.hidden_size, "f32",
                                                         {(int64_t) cfg.hidden_size});
         }
+    }
+
+    // Compare the actual host-side inputs before any transformer graph runs.
+    if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+        if (FILE * f = std::fopen(path, "a")) {
+            auto ints = [&](const char * name, const int32_t * data, size_t count) {
+                if (!data || !count) return;
+                uint64_t hash = 14695981039346656037ULL;
+                for (size_t i = 0; i < count; ++i) {
+                    uint32_t bits = static_cast<uint32_t>(data[i]);
+                    for (int b = 0; b < 4; ++b) { hash ^= (bits >> (8*b)) & 255u; hash *= 1099511628211ULL; }
+                }
+                std::fprintf(f, "INPUT_I32 %s count=%zu hash=%016llx\n", name, count, (unsigned long long)hash);
+            };
+            auto floats = [&](const char * name, const float * data, size_t count) {
+                if (!data || !count) return;
+                uint64_t hash = 14695981039346656037ULL;
+                double sum = 0, sq = 0;
+                float peak = 0;
+                size_t bad = 0;
+                for (size_t i = 0; i < count; ++i) {
+                    const float x = data[i];
+                    uint32_t bits;
+                    std::memcpy(&bits, &x, sizeof(bits));
+                    for (int b = 0; b < 4; ++b) { hash ^= (bits >> (8*b)) & 255u; hash *= 1099511628211ULL; }
+                    if (!std::isfinite(x)) { ++bad; continue; }
+                    sum += x; sq += double(x)*x; peak = std::max(peak, std::abs(x));
+                }
+                std::fprintf(f, "INPUT_F32 %s count=%zu bad=%zu mean=%.9g rms=%.9g peak=%.9g hash=%016llx\n",
+                    name, count, bad, sum/count, std::sqrt(sq/count), peak, (unsigned long long)hash);
+            };
+            ints("text_tokens", text_tokens, n_tokens);
+            if (n_reference_tokens > 0) ints("reference_tokens", reference_tokens, n_reference_tokens);
+            if (n_reference_frames > 0 && n_reference_codebooks > 0)
+                ints("reference_codes", reference_codes, size_t(n_reference_frames)*n_reference_codebooks);
+            if (n_instruct_tokens > 0) ints("instruction_tokens", instruct_tokens, n_instruct_tokens);
+            floats("speaker", speaker_embd, cfg.hidden_size);
+            floats("prefill", prefill_embd.data(), prefill_embd.size());
+            floats("trailing_text", trailing_text_hidden.data(), trailing_text_hidden.size());
+            floats("tts_pad", tts_pad_embed.data(), tts_pad_embed.size());
+            std::fclose(f);
+        }
+    }
+    auto finite_input = [](const std::vector<float> & v) {
+        return std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); });
+    };
+    if (prefill_embd.empty() || prefill_embd.size() % cfg.hidden_size != 0 ||
+        !finite_input(prefill_embd) || !finite_input(trailing_text_hidden) || !finite_input(tts_pad_embed)) {
+        error_msg_ = "Invalid transformer input before prefill";
+        return false;
     }
 
     const int32_t required_ctx = prefill_len + max_len + 8;
