@@ -7,6 +7,7 @@
 #include <cstring>
 #include <vector>
 #include <cmath>
+#include <algorithm>
 
 namespace qwen3_tts {
 
@@ -333,6 +334,28 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
     const size_t data_offset = gguf_get_data_offset(ctx);
     const int64_t n_tensors = gguf_get_n_tensors(ctx);
     std::vector<uint8_t> read_buf;
+    const bool device_buffer = !ggml_backend_buffer_is_host(impl->model.buffer);
+    auto upload = [&](ggml_tensor * tensor, const void * src, size_t bytes) -> bool {
+        if (!device_buffer) {
+            ggml_backend_tensor_set(tensor, src, 0, bytes);
+            return true;
+        }
+        constexpr size_t block = 64 * 1024;
+        const auto * data = static_cast<const uint8_t *>(src);
+        std::vector<uint8_t> check(block);
+        for (size_t pos = 0; pos < bytes; pos += block) {
+            const size_t len = std::min(block, bytes - pos);
+            ggml_backend_tensor_set(tensor, data + pos, pos, len);
+            ggml_backend_synchronize(backend);
+            ggml_backend_tensor_get(tensor, check.data(), pos, len);
+            if (memcmp(data + pos, check.data(), len) != 0) {
+                error_msg = "Transformer device weight verification failed: " +
+                    std::string(ggml_get_name(tensor)) + " offset=" + std::to_string(pos);
+                return false;
+            }
+        }
+        return true;
+    };
 
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(ctx, i);
@@ -387,13 +410,22 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
                     return false;
                 }
             }
-            ggml_backend_tensor_set(tensor, converted.data(), 0, dst_bytes);
+            if (!upload(tensor, converted.data(), dst_bytes)) {
+                fclose(f);
+                release_preferred_backend(backend);
+                return false;
+            }
         } else {
-            ggml_backend_tensor_set(tensor, read_buf.data(), 0, nbytes);
+            if (!upload(tensor, read_buf.data(), nbytes)) {
+                fclose(f);
+                release_preferred_backend(backend);
+                return false;
+            }
         }
     }
 
     fclose(f);
+    if (device_buffer) ggml_backend_synchronize(backend);
     release_preferred_backend(backend);
 
     return true;
