@@ -1544,6 +1544,23 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
     }
 
     if (get_backend_preference() == backend_preference::auto_select) {
+        // Optional app-private checkpoint path, supplied by the Android bridge.
+        const char * checkpoint = std::getenv("VOICESTUDIO_CODEC_CHECKPOINT");
+        if (checkpoint && checkpoint[0]) {
+            const std::string path(checkpoint);
+            const std::string tmp = path + ".tmp";
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            const uint32_t header[] = {0x56534331u, (uint32_t)decoder_frames,
+                (uint32_t)n_codebooks, (uint32_t)reference_context_frames};
+            out.write(reinterpret_cast<const char *>(header), sizeof(header));
+            out.write(reinterpret_cast<const char *>(decoder_code_data),
+                      (size_t)decoder_frames * n_codebooks * sizeof(int32_t));
+            out.close();
+            if (!out || std::rename(tmp.c_str(), path.c_str()) != 0) {
+                result.error_msg = "Failed to save hybrid codec checkpoint";
+                return result;
+            }
+        }
         // Bound hybrid graph size. Keep 48 frames of causal context and trim
         // by the exact codec hop, never by a proportional sample estimate.
         constexpr int32_t chunk_frames = 32;
