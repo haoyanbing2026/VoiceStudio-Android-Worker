@@ -90,6 +90,9 @@ static qwen3_tts_result_t convert_result(const qwen3_tts::tts_result& res) {
     r.decode_frames = res.decode_frames;
     r.decode_samples = res.decode_samples;
     r.decode_graph_compute_ms = res.t_decode_graph_compute_ms;
+    r.tokenize_ms = res.t_tokenize_ms;
+    r.encode_ms = res.t_encode_ms;
+    r.generate_ms = res.t_generate_ms;
     return r;
 }
 
