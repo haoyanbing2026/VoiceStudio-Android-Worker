@@ -1588,6 +1588,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playAudio(historyGenerationId: Long? = null) {
         val samples = generatedAudio ?: return
         val sampleRate = _uiState.value.sampleRate.takeIf { it > 0 } ?: 24_000
+        playSamples(samples, sampleRate, historyGenerationId)
+    }
+
+    private fun playSamples(samples: FloatArray, sampleRate: Int, historyGenerationId: Long? = null) {
         stopAudio()
         playJob = viewModelScope.launch(Dispatchers.IO) {
             val track = AudioTrack.Builder()
@@ -1617,6 +1621,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             track.release()
             if (activeTrack == track) activeTrack = null
             _uiState.update { it.copy(playing = false, playingGenerationId = null) }
+        }
+    }
+
+    fun playCodecProbe(cpu: Boolean) {
+        if (_uiState.value.busy || _uiState.value.downloading) return
+        val audit = readIclAudit() ?: return
+        val path = audit.optString("codec_checkpoint_path")
+        val checkpoint = File(path)
+        if (!checkpoint.isFile || checkpoint.name != "hybrid-${audit.optString("attempt_id")}.codec") return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = File(path + if (cpu) ".cpu.f32" else ".vulkan.f32")
+                    require(file.isFile && file.length() in 4L..(24000L * 4 * 1200) && file.length() % 4 == 0L) { "Run the matching decoder probe first" }
+                    val buf = java.nio.ByteBuffer.wrap(file.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                    FloatArray(buf.remaining()).also { buf.get(it); require(it.all { x -> x.isFinite() }) }
+                }
+            }
+            result.onSuccess { if (!_uiState.value.busy) playSamples(it, 24000) }
+                .onFailure { e -> _uiState.update { it.copy(error = e.message) } }
         }
     }
 
@@ -2464,6 +2488,12 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Test saved codec on CPU (reference)") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecVulkan,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Test saved codec on Vulkan (experimental)") }
+        OutlinedButton(onClick = { viewModel.playCodecProbe(true) },
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Listen to CPU probe") }
+        OutlinedButton(onClick = { viewModel.playCodecProbe(false) },
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Listen to Vulkan probe") }
+        OutlinedButton(onClick = viewModel::stopAudio,
+            enabled = state.playing, modifier = Modifier.fillMaxWidth()) { Text("Stop playback") }
         OutlinedButton(onClick = { sessionBackupLauncher.launch("voicestudio-session.zip") },
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Back up settings + reference audio") }
         OutlinedButton(onClick = { sessionRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
