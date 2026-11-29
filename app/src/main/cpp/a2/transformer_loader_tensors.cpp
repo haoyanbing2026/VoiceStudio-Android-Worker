@@ -341,6 +341,12 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
         struct ggml_tensor * tensor = it->second;
         size_t nbytes = ggml_nbytes(tensor);
 
+        if (gguf_get_tensor_size(ctx, i) != nbytes) {
+            error_msg = "GGUF tensor byte size mismatch: " + std::string(name);
+            fclose(f);
+            release_preferred_backend(backend);
+            return false;
+        }
         read_buf.resize(nbytes);
 
 #ifdef _WIN32
