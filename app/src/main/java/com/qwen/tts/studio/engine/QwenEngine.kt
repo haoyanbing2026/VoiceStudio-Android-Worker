@@ -27,14 +27,14 @@ class QwenEngine : AutoCloseable {
         val success: Boolean,
         val errorMsg: String?,
         val timeMs: Long,
+        val decodeMs: Long,
+        val decodeFrames: Int,
+        val decodeSamples: Long,
+        val decodeGraphComputeMs: Long,
     ) {
         val tokenizeMs: Long = 0L
         val encodeMs: Long = 0L
         val generateMs: Long = 0L
-        val decodeMs: Long = 0L
-        val decodeFrames: Int = 0
-        val decodeSamples: Long = 0L
-        val decodeGraphComputeMs: Long = 0L
     }
 
     class NativeCapabilities(
