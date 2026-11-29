@@ -473,6 +473,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val iclAuditFile = android.util.AtomicFile(File(getApplication<Application>().filesDir, "last-icl-audit.json"))
     @Volatile private var lastIclAudit: org.json.JSONObject? = null
 
+    @Synchronized
+    private fun updateIclFinal(audit: org.json.JSONObject, status: String, detail: String? = null) {
+        runCatching {
+            if (lastIclAudit !== audit) return
+            audit.put("application_status", status)
+            if (detail != null) audit.put("application_detail", detail)
+            saveIclAudit(audit)
+        }
+    }
+
+    @Synchronized
     private fun saveIclAudit(report: org.json.JSONObject) {
         lastIclAudit = report
         runCatching {
@@ -820,7 +831,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.fold(
                 onSuccess = { nativeResult ->
                     stopBusyTicker()
+                    val attempt = if (request.useIcl) lastIclAudit else null
                     if (!nativeResult.success || nativeResult.audio == null) {
+                        attempt?.let { updateIclFinal(it, "native_rejected") }
                         _uiState.update {
                             it.copy(
                                 busy = false,
@@ -835,13 +848,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val sampleRate = nativeResult.sampleRate.takeIf { it > 0 } ?: 24_000
                     val maxSeconds = maxOf(30L, text.codePointCount(0, text.length).toLong() + 15L)
                     if (nativeResult.audio.size.toLong() > maxSeconds * sampleRate.toLong()) {
+                        attempt?.let { updateIclFinal(it, "duration_rejected") }
                         _uiState.update { it.copy(busy = false, status = "Synthesis failed",
                             error = "A2: generated audio exceeds duration safety limit") }
                         return@fold
                     }
                     generatedAudio = nativeResult.audio
                     val voiceName = if (request.useIcl) "Full ICL / " + request.samplingProfile else selectedVoice?.name ?: "Default Voice"
-                    persistGeneratedAudio(text, nativeResult.audio, sampleRate, voiceName, selectedVoice?.voiceId, nativeResult.timeMs)
+                    attempt?.let { updateIclFinal(it, "duration_passed_save_pending") }
+                    persistGeneratedAudio(text, nativeResult.audio, sampleRate, voiceName, selectedVoice?.voiceId, nativeResult.timeMs, attempt)
                     _uiState.update {
                         it.copy(
                             busy = false,
@@ -1282,8 +1297,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceName: String,
         voiceId: String?,
         synthesisMillis: Long,
+        audit: org.json.JSONObject? = null,
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            try {
             generationDir.mkdirs()
             val file = File(generationDir, "generation-${System.currentTimeMillis()}.wav")
             file.outputStream().use { writeWav(it, samples, sampleRate) }
@@ -1298,6 +1315,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     synthesisMillis = synthesisMillis,
                 ),
             )
+            audit?.let { updateIclFinal(it, "saved", file.name) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                audit?.let { updateIclFinal(it, "save_failed", e.message) }
+                _uiState.update { it.copy(error = "Audio history save failed: ${e.message}") }
+            }
         }
     }
 
