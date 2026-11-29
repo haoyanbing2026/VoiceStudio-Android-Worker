@@ -403,6 +403,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return digest.digest().also { modelHashes[path] = ModelHash(size, modified, it) }
     }
 
+    // Read GGUF v2/v3 metadata only; never load or modify tensor payloads.
+    private fun auditGguf(file: File): org.json.JSONObject {
+        java.io.RandomAccessFile(file, "r").use { f ->
+            fun u32(): Long = Integer.reverseBytes(f.readInt()).toLong() and 0xffffffffL
+            fun u64(): Long = java.lang.Long.reverseBytes(f.readLong()).also { require(it >= 0) }
+            fun skip(n: Long) {
+                require(n >= 0 && n <= f.length() - f.filePointer)
+                f.seek(f.filePointer + n)
+            }
+            fun str(): String {
+                val n = u64()
+                require(n <= 1048576 && n <= f.length() - f.filePointer)
+                return ByteArray(n.toInt()).also { f.readFully(it) }.toString(Charsets.UTF_8)
+            }
+            fun skipValue(type: Long, depth: Int = 0) {
+                require(depth <= 2)
+                when (type) {
+                    0L, 1L, 7L -> skip(1)
+                    2L, 3L -> skip(2)
+                    4L, 5L, 6L -> skip(4)
+                    10L, 11L, 12L -> skip(8)
+                    8L -> skip(u64())
+                    9L -> {
+                        val element = u32()
+                        val count = u64()
+                        require(count <= 10000000)
+                        val width = when (element) {
+                            0L, 1L, 7L -> 1L
+                            2L, 3L -> 2L
+                            4L, 5L, 6L -> 4L
+                            10L, 11L, 12L -> 8L
+                            else -> 0L
+                        }
+                        if (width > 0) skip(count * width)
+                        else repeat(count.toInt()) { skipValue(element, depth + 1) }
+                    }
+                    else -> error("Unsupported GGUF metadata type: $type")
+                }
+            }
+            require(f.readInt() == 0x47475546) { "Invalid GGUF magic" }
+            val version = u32()
+            require(version == 2L || version == 3L)
+            val tensors = u64()
+            val metadata = u64()
+            require(tensors <= 100000 && metadata <= 100000)
+            repeat(metadata.toInt()) { str(); skipValue(u32()) }
+            val entries = org.json.JSONArray()
+            val counts = mutableMapOf<Long, Int>()
+            repeat(tensors.toInt()) {
+                val name = str()
+                val dims = u32()
+                require(dims in 1L..4L)
+                val shape = org.json.JSONArray()
+                repeat(dims.toInt()) { shape.put(u64()) }
+                val type = u32()
+                u64() // payload offset
+                counts[type] = (counts[type] ?: 0) + 1
+                entries.put(org.json.JSONObject().put("name", name).put("shape", shape).put("ggml_type_id", type))
+            }
+            val histogram = org.json.JSONObject()
+            counts.forEach { (type, count) -> histogram.put(type.toString(), count) }
+            return org.json.JSONObject().put("file", file.name).put("bytes", file.length())
+                .put("sha256", modelSha256(file).joinToString("") { "%02x".format(it.toInt() and 255) })
+                .put("gguf_version", version).put("tensor_type_counts", histogram).put("tensors", entries)
+        }
+    }
+
+    fun exportModelAudit(uri: Uri) {
+        if (_uiState.value.busy || _uiState.value.downloading) return
+        val variant = selectedVariant()
+        _uiState.update { it.copy(busy = true, status = "Auditing GGUF models", error = null) }
+        viewModelScope.launch {
+            val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val models = org.json.JSONArray()
+                    variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
+                    val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v1").put("models", models)
+                    val resolver = getApplication<Application>().contentResolver
+                    (resolver.openOutputStream(uri, "wt") ?: error("Cannot open report destination")).use {
+                        it.write(report.toString(2).toByteArray(Charsets.UTF_8))
+                    }
+                }
+            }
+            _uiState.update { it.copy(busy = false, status = if (result.isSuccess) "Model audit exported" else "Model audit failed", error = result.exceptionOrNull()?.message) }
+        }
+    }
+
     private fun iclPrompt(native: QwenEngine, state: QwenTtsUiState, variant: ModelVariant): File {
         val wav = File(state.iclWav ?: error("Import reference WAV first"))
         require(wav.isFile && state.iclText.isNotBlank()) { "ICL requires reference WAV and matching transcript" }
@@ -1566,6 +1653,9 @@ private fun HistoryScreen(viewModel: MainViewModel) {
 @Composable
 private fun SettingsScreen(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsState()
+    val auditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        uri -> if (uri != null) viewModel.exportModelAudit(uri)
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1578,6 +1668,11 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             onDownload = viewModel::downloadModel,
             onLoad = viewModel::loadModel,
         )
+        OutlinedButton(
+            onClick = { auditLauncher.launch("voicestudio-model-audit.json") },
+            enabled = state.modelReady && !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Export GGUF model audit") }
         RuntimePanel(
             state = state,
             onCpuThreadsChange = viewModel::updateCpuThreads,
