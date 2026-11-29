@@ -63,6 +63,15 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     decoder_stage("GRAPH_BUILD_END", n_frames);
     struct ggml_cgraph * gf = state.decode_graph;
 
+    if (state.backend_cpu) {
+        auto * output = state.decode_audio_tensor;
+        if (!output || output->op != GGML_OP_DUP) {
+            error_msg = "Missing independent decoder readback node";
+            return false;
+        }
+        ggml_backend_sched_set_tensor_backend(state.sched, output, state.backend_cpu);
+        decoder_stage("OUTPUT_HOST_ASSIGNED", n_frames);
+    }
     const int64_t t_alloc_start = now_ms();
     decoder_stage("GRAPH_ALLOC_BEGIN", n_frames);
     if (!ggml_backend_sched_alloc_graph(state.sched, gf)) {
@@ -70,6 +79,27 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         return false;
     }
     decoder_stage("GRAPH_ALLOC_END", n_frames);
+    if (state.backend_cpu) {
+        int gpu_nodes = 0, cpu_nodes = 0, other_nodes = 0;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+            auto * node = ggml_graph_node(gf, i);
+            auto backend = ggml_backend_sched_get_tensor_backend(state.sched, node);
+            if (backend == state.backend) ++gpu_nodes;
+            else if (backend == state.backend_cpu) ++cpu_nodes;
+            else ++other_nodes;
+        }
+        decoder_stage("GRAPH_GPU_NODES", gpu_nodes);
+        decoder_stage("GRAPH_CPU_NODES", cpu_nodes);
+        decoder_stage("GRAPH_OTHER_NODES", other_nodes);
+        if (!state.decode_audio_tensor->buffer ||
+            !ggml_backend_buffer_is_host(state.decode_audio_tensor->buffer)) {
+            error_msg = "Decoder readback output is not host accessible";
+            decoder_stage("OUTPUT_HOST_BUFFER_INVALID", n_frames);
+            ggml_backend_sched_reset(state.sched);
+            return false;
+        }
+        decoder_stage("OUTPUT_HOST_BUFFER_VALID", n_frames);
+    }
     timing.graph_alloc_ms = now_ms() - t_alloc_start;
 
     decoder_stage("INPUT_UPLOAD_BEGIN", n_frames);
