@@ -1004,6 +1004,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     readIclAudit()?.optString("native_trace_path")?.takeIf { it.isNotBlank() }?.let { path ->
                         report.put("native_transformer_stages", runCatching { File(path).readText() }.getOrDefault(""))
                     }
+                    for (tag in listOf("cpu", "vulkan")) {
+                        val probe = File(getApplication<Application>().filesDir, "a2-probes/$tag.stages")
+                        if (probe.isFile) report.put("talker_probe_$tag", probe.readText())
+                    }
                     report.put("inference_journal", runCatching { inferenceJournal.readText() }.getOrDefault(""))
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
                         runCatching {
@@ -1243,6 +1247,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 out.write(("${System.currentTimeMillis()} $stage\n").toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
+        }
+    }
+
+    fun runTalkerProbe() {
+        val request = _uiState.value
+        val text = request.text.trim()
+        if (request.busy || request.downloading || !request.useIcl || text.isBlank()) {
+            _uiState.update { it.copy(error = "Select Full ICL and enter the original text first") }
+            return
+        }
+        val variant = selectedVariant()
+        val backend = selectedBackendOption()
+        val tag = if (backend.preference == QwenEngine.BACKEND_CPU) "cpu" else "vulkan"
+        if (backend.preference != QwenEngine.BACKEND_CPU && backend.preference != QwenEngine.BACKEND_GPU) {
+            _uiState.update { it.copy(error = "Select CPU or GPU explicitly") }
+            return
+        }
+        stopAudio()
+        startBusy("Running short $tag transformer probe")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val native = ensureEngineLoaded(variant)
+                    val dir = File(getApplication<Application>().filesDir, "a2-probes").apply { mkdirs() }
+                    val trace = File(dir, "$tag.stages")
+                    val requested = samplingParams(request)
+                    val params = QwenEngine.NativeParams(
+                        languageId = requested.languageId, instruction = requested.instruction,
+                        speaker = requested.speaker, maxAudioTokens = 3,
+                        temperature = requested.temperature, topP = requested.topP,
+                        topK = requested.topK, repetitionPenalty = requested.repetitionPenalty,
+                        seed = requested.seed)
+                    val prompt = iclPrompt(native, request, variant, org.json.JSONObject())
+                    trace.writeText("PROBE backend=${native.getActiveBackendName()} model=${variant.id} seed=${params.seed} limit=3\n")
+                    android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", trace.absolutePath, true)
+                    try {
+                        android.system.Os.setenv("VOICESTUDIO_TALKER_LAYER_PROBE", "1", true)
+                        val outcome = native.synthesizeIcl(text, prompt.absolutePath, params)
+                        trace.appendText("\nPROBE_END success=${outcome.success} error=${outcome.errorMsg}\n")
+                    } finally {
+                        android.system.Os.unsetenv("VOICESTUDIO_TALKER_LAYER_PROBE")
+                        android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
+                    }
+                }
+            }
+            stopBusyTicker()
+            result.onFailure { e ->
+                if (e.message.orEmpty().contains("DeviceLost", true) || e.message.orEmpty().contains("VK_ERROR_DEVICE_LOST", true)) nativeDeviceLost = true
+            }
+            _uiState.update { it.copy(busy = false, status = if (result.isSuccess) "$tag probe finished; export diagnostics" else "$tag probe failed", error = result.exceptionOrNull()?.message) }
         }
     }
 
@@ -2482,6 +2536,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         ) { Text("Restore models from backup") }
         Text(state.status)
         state.error?.let { Text(it) }
+        OutlinedButton(onClick = viewModel::runTalkerProbe,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Run 3-frame transformer probe (selected backend)") }
         OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecCpu,
