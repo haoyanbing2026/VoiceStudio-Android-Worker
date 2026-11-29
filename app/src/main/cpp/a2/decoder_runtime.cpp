@@ -124,6 +124,22 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         return false;
     }
     decoder_stage("GRAPH_ALLOC_END", n_frames);
+    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) {
+        const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE");
+        FILE * f=path && *path ? std::fopen(path,"a") : nullptr;
+        if(f) {
+            for(int i=0;i<ggml_graph_n_nodes(gf);++i) {
+                auto * t=ggml_graph_node(gf,i);
+                if(!(t->flags & GGML_TENSOR_FLAG_OUTPUT)) continue;
+                auto assigned=ggml_backend_sched_get_tensor_backend(state.sched,t);
+                std::fprintf(f,"SCHED_NODE %s op=%s assigned=%s primary_support=%d cpu_support=%d\n",
+                    t->name,ggml_op_name(t->op),assigned?ggml_backend_name(assigned):"UNASSIGNED",
+                    (int)ggml_backend_supports_op(state.backend,t),
+                    state.backend_cpu?(int)ggml_backend_supports_op(state.backend_cpu,t):-1);
+            }
+            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+        }
+    }
     if (state.backend_cpu) {
         int gpu_nodes = 0, cpu_nodes = 0, other_nodes = 0;
         for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
