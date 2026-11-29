@@ -7,6 +7,21 @@
 #include <cstdio>
 #include <vector>
 
+#include <cstdlib>
+#include <unistd.h>
+namespace {
+void vs_gpu_stage(const char * stage) {
+    const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+    if (!path) return;
+    FILE * f = std::fopen(path, "a");
+    if (!f) return;
+    std::fprintf(f, "%s\n", stage);
+    std::fflush(f);
+    fsync(fileno(f));
+    std::fclose(f);
+}
+}
+
 namespace qwen3_tts {
 
 bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_tokens,
@@ -45,7 +60,9 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("prefill_forward BUILD_BEGIN");
     struct ggml_cgraph * gf = transformer_internal::ops::build_prefill_forward_graph(*this, n_tokens, n_past);
+    vs_gpu_stage("prefill_forward BUILD_END");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_prefill_graph_build_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -54,6 +71,7 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("prefill_forward ALLOC_BEGIN");
     if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
         error_msg_ = "Failed to allocate graph";
         return false;
@@ -133,12 +151,14 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("prefill_forward COMPUTE_BEGIN");
     if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
         error_msg_ = "Failed to compute graph";
         ggml_backend_sched_reset(impl_->state.sched);
         return false;
     }
     ggml_backend_sched_synchronize(impl_->state.sched);
+    vs_gpu_stage("prefill_forward COMPUTE_SYNC_END");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_prefill_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -262,7 +282,9 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("step BUILD_BEGIN");
     struct ggml_cgraph * gf = transformer_internal::ops::build_step_graph(*this, n_past, use_frame_codes);
+    vs_gpu_stage("step BUILD_END");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_talker_graph_build_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -271,6 +293,7 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("step ALLOC_BEGIN");
     if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
         error_msg_ = "Failed to allocate graph";
         return false;
@@ -338,12 +361,14 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("step COMPUTE_BEGIN");
     if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
         error_msg_ = "Failed to compute graph";
         ggml_backend_sched_reset(impl_->state.sched);
         return false;
     }
     ggml_backend_sched_synchronize(impl_->state.sched);
+    vs_gpu_stage("step COMPUTE_SYNC_END");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_talker_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
