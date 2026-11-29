@@ -545,6 +545,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .put("captured_at_ms", System.currentTimeMillis())
     }
 
+    // Explicit diagnostic: fresh reference encoding, without generating speech or replacing cached prompts.
+    fun exportReferenceEncoding(uri: Uri) {
+        val request = _uiState.value
+        if (request.busy || request.downloading || !request.modelReady) return
+        startBusy(status = "Diagnosing reference encoding")
+        viewModelScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val wav = File(request.iclWav ?: error("Import reference WAV first"))
+                    require(wav.isFile && request.iclText.isNotBlank()) { "Reference WAV and transcript required" }
+                    val params = samplingParams(request)
+                    val loadStart = SystemClock.elapsedRealtime()
+                    val native = ensureEngineLoaded(QwenModel.variantById(request.selectedModelId))
+                    val loadMs = SystemClock.elapsedRealtime() - loadStart
+                    val temp = File.createTempFile("reference-diagnostic-", ".json", getApplication<Application>().cacheDir)
+                    try {
+                        val start = SystemClock.elapsedRealtime()
+                        require(native.extractIclPrompt(wav.absolutePath, request.iclText.trim(), temp.absolutePath)) {
+                            native.getLastError() ?: "Reference encoding failed"
+                        }
+                        val elapsed = SystemClock.elapsedRealtime() - start
+                        val report = captureIclAudit(temp, wav, params)
+                            .removeDiagnosticCacheKey()
+                            .put("schema", "voicestudio-reference-encoding-v1")
+                            .put("engine_load_ms", loadMs)
+                            .put("reference_extract_ms", elapsed)
+                            .put("cache_used", false)
+                        val resolver = getApplication<Application>().contentResolver
+                        (resolver.openOutputStream(uri, "wt") ?: error("Cannot open report destination")).use {
+                            it.write(report.toString(2).toByteArray(Charsets.UTF_8))
+                        }
+                    } finally { temp.delete() }
+                }
+            }
+            stopBusyTicker()
+            _uiState.update { it.copy(busy = false, loaded = engine != null,
+                status = if (result.isSuccess) "Reference diagnostic exported" else "Reference diagnostic failed",
+                error = result.exceptionOrNull()?.message) }
+        }
+    }
+
+    private fun org.json.JSONObject.removeDiagnosticCacheKey(): org.json.JSONObject {
+        remove("prompt_cache_key")
+        return this
+    }
+
     fun backupModel(uri: Uri) = transferModelArchive(uri, false)
     fun restoreModel(uri: Uri) = transferModelArchive(uri, true)
 
@@ -1888,6 +1934,9 @@ private fun SettingsScreen(viewModel: MainViewModel) {
     val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         uri -> if (uri != null) viewModel.restoreModel(uri)
     }
+    val referenceAuditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
+        uri -> if (uri != null) viewModel.exportReferenceEncoding(uri)
+    }
     val auditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         uri -> if (uri != null) viewModel.exportModelAudit(uri)
     }
@@ -1903,6 +1952,11 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             onDownload = viewModel::downloadModel,
             onLoad = viewModel::loadModel,
         )
+        OutlinedButton(
+            onClick = { referenceAuditLauncher.launch("voicestudio-reference-encoding.json") },
+            enabled = state.modelReady && !state.busy && !state.downloading && state.iclWav != null && state.iclText.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Export independent reference encoding") }
         OutlinedButton(
             onClick = { auditLauncher.launch("voicestudio-model-audit.json") },
             enabled = state.modelReady && !state.busy && !state.downloading,
