@@ -36,17 +36,6 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(ctx, i);
         enum ggml_type type = gguf_get_tensor_type(ctx, i);
-        if (name && (strstr(name, "talker.codec_embd.weight") ||
-                     strstr(name, "talker.codec_head.weight"))) {
-            struct ggml_tensor * meta = ggml_get_tensor(ctx, name);
-            if (meta) {
-                fprintf(stderr, "[A2-TENSOR] name=%s type=%s shape=%lldx%lld bytes=%zu\\n",
-                        name, ggml_type_name(meta->type),
-                        (long long) meta->ne[0], (long long) meta->ne[1],
-                        ggml_nbytes(meta));
-            }
-        }
-
         int64_t ne[GGML_MAX_DIMS] = {1, 1, 1, 1};
         int n_dims = 0;
 
@@ -232,6 +221,12 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
             return false;
         }
         ggml_set_name(tensor, name);
+        if (strstr(name, "talker.codec_embd.weight") || strstr(name, "talker.codec_head.weight")) {
+            fprintf(stderr, "[A2-TENSOR] name=%s type=%s shape=%lldx%lld bytes=%zu\n",
+                    name, ggml_type_name(tensor->type),
+                    (long long) tensor->ne[0], (long long) tensor->ne[1],
+                    ggml_nbytes(tensor));
+        }
         impl->model.tensors[name] = tensor;
 
         if (strstr(name, "talker.text_embd.weight")) {
