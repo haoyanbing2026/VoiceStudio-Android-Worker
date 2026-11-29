@@ -168,7 +168,22 @@ private object QwenModel {
         tokenizerSizeBytes = 254_974_752L,
     )
 
-    val variants = listOf(defaultVariant)
+    val fp16Variant = variant(
+        id = "f16",
+        label = "FP16",
+        displayName = "Qwen3-TTS 0.6B FP16",
+        talkerName = "qwen-talker-0.6b-base-F16.gguf",
+        tokenizerName = "qwen-tokenizer-12hz-F16.gguf",
+        talkerSizeBytes = 1_841_716_288L,
+        tokenizerSizeBytes = 358_980_384L,
+        talkerUrl = null,
+        tokenizerUrl = null,
+    )
+    val variants = listOf(defaultVariant, fp16Variant)
+    val fp16Hashes = mapOf(
+        "qwen-talker-0.6b-base-F16.gguf" to "bae084a424e9eb64982573d1bd6cc559b125e186442e0d8d0bd03f933a7d0b12",
+        "qwen-tokenizer-12hz-F16.gguf" to "22b6114e83ca845ed3cfe43e7af155800f42c6c95c8a3366887d77354959992b",
+    )
 
     val obsoleteFileNames = setOf(
         "qwen-talker-0.6b-base-Q8_0.gguf",
@@ -257,7 +272,8 @@ data class QwenTtsUiState(
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val modelDir = File(application.filesDir, "qwen3-tts-models")
+    private val modelRoot = File(application.filesDir, "qwen3-tts-models")
+    private val modelDir: File get() = if (selectedVariant().id == "f16") File(modelRoot, "f16") else modelRoot
     private val voiceDir = File(application.filesDir, "voices")
     private val generationDir = File(application.filesDir, "generations")
     private val dao = QwenDatabase.getDatabase(application).qwenDao()
@@ -664,14 +680,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             variant.files.forEach { spec ->
                                 val file = File(stage, spec.name)
                                 require(file.isFile && file.length() == spec.sizeBytes)
-                                require(auditGguf(file).getString("sha256") == hashes.getString(spec.name)) { "Model checksum mismatch" }
+                                val expected = QwenModel.fp16Hashes[spec.name] ?: hashes.getString(spec.name)
+                                require(auditGguf(file).getString("sha256") == expected) { "Model checksum mismatch" }
                             }
                             // Restore missing models only; never overwrite an existing complete model.
                             variant.files.forEach { spec ->
                                 val target = File(modelDir, spec.name)
                                 if (target.exists()) {
                                     require(target.isFile && target.length() == spec.sizeBytes &&
-                                        auditGguf(target).getString("sha256") == hashes.getString(spec.name)) {
+                                        auditGguf(target).getString("sha256") == (QwenModel.fp16Hashes[spec.name] ?: hashes.getString(spec.name))) {
                                         "Existing model differs; restore refused to protect it"
                                     }
                                 }
@@ -1425,7 +1442,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun isModelReady(variant: ModelVariant): Boolean =
         variant.files.all { file ->
-            val local = File(modelDir, file.name)
+            val local = File(if (variant.id == "f16") File(modelRoot, "f16") else modelRoot, file.name)
             local.isFile && local.length() >= file.sizeBytes
         }
 
