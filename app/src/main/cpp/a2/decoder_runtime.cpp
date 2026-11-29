@@ -2,6 +2,8 @@
 #include "decoder/decoder_state_internal.h"
 
 #include <chrono>
+#include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
@@ -125,7 +127,38 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     samples.resize(n_samples);
     const int64_t t_read_start = now_ms();
     decoder_stage("OUTPUT_READ_BEGIN", n_frames);
-    ggml_backend_tensor_get(audio_tensor, samples.data(), 0, n_samples * sizeof(float));
+    if (backend_requires_decode_graph_rebuild(state.backend)) {
+        const size_t bytes = (size_t)n_samples * sizeof(float);
+        if (n_samples <= 0 || audio_tensor->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(audio_tensor) || ggml_nbytes(audio_tensor) != bytes ||
+            !audio_tensor->buffer) {
+            decoder_stage("OUTPUT_LAYOUT_INVALID", n_frames);
+            error_msg = "Unexpected Vulkan audio tensor layout";
+            ggml_backend_sched_reset(state.sched);
+            return false;
+        }
+        decoder_stage("OUTPUT_SYNC_BEGIN", n_frames);
+        ggml_backend_sched_synchronize(state.sched);
+        decoder_stage("OUTPUT_SYNC_END", n_frames);
+        constexpr size_t block = 64 * 1024;
+        for (size_t offset = 0; offset < bytes; offset += block) {
+            decoder_stage("OUTPUT_BLOCK_BEGIN", (int)(offset / block));
+            ggml_backend_tensor_get(audio_tensor,
+                reinterpret_cast<char *>(samples.data()) + offset,
+                offset, std::min(block, bytes - offset));
+            decoder_stage("OUTPUT_BLOCK_END", (int)(offset / block));
+        }
+        for (float value : samples) {
+            if (!std::isfinite(value)) {
+                error_msg = "Nonfinite Vulkan audio output";
+                decoder_stage("OUTPUT_NONFINITE", n_frames);
+                ggml_backend_sched_reset(state.sched);
+                return false;
+            }
+        }
+    } else {
+        ggml_backend_tensor_get(audio_tensor, samples.data(), 0, n_samples * sizeof(float));
+    }
     decoder_stage("OUTPUT_READ_END", n_frames);
     timing.output_read_ms = now_ms() - t_read_start;
     timing.n_samples = n_samples;
