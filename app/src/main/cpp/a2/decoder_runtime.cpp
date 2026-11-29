@@ -55,6 +55,51 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
 
     const auto & cfg = model.config;
 
+    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) {
+        auto inspect_weight = [&](const char * name, ggml_tensor * t) -> bool {
+            if (!t || !t->buffer || t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) {
+                decoder_stage("VQ_WEIGHT_LAYOUT_INVALID", 0);
+                return false;
+            }
+            const size_t count=(size_t)ggml_nelements(t);
+            if (!count || count>67108864 || ggml_nbytes(t)!=count*sizeof(float)) return false;
+            const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE");
+            auto log=[&](const char * phase, size_t bad, double peak, double rms, uint64_t hash) {
+                if (!path || !*path) return;
+                FILE * f=std::fopen(path,"a");
+                if (!f) return;
+                std::fprintf(f,"%lld VQ_WEIGHT_%s %s count=%zu bad=%zu peak=%.9g rms=%.9g hash=%016llx host=%d\n",
+                    (long long)now_ms(),phase,name,count,bad,peak,rms,(unsigned long long)hash,
+                    (int)ggml_backend_buffer_is_host(t->buffer));
+                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+            };
+            log("BEGIN",0,0,0,0);
+            std::vector<float> values(16384);
+            size_t bad=0; double peak=0,sumsq=0;
+            uint64_t hash=14695981039346656037ULL;
+            for(size_t off=0;off<count;off+=values.size()) {
+                size_t n=std::min(values.size(),count-off);
+                ggml_backend_tensor_get(t,values.data(),off*sizeof(float),n*sizeof(float));
+                const auto * raw=reinterpret_cast<const unsigned char *>(values.data());
+                for(size_t j=0;j<n*sizeof(float);++j) {hash^=raw[j];hash*=1099511628211ULL;}
+                for(size_t j=0;j<n;++j) {
+                    double v=values[j];
+                    if(!std::isfinite(v)) ++bad;
+                    else {peak=std::max(peak,std::abs(v));sumsq+=v*v;}
+                }
+            }
+            log("END",bad,peak,count>bad?std::sqrt(sumsq/(count-bad)):0,hash);
+            return bad==0;
+        };
+        bool valid=inspect_weight("vq_first_codebook",model.vq_first_codebook);
+        valid=inspect_weight("vq_first_output_proj",model.vq_first_output_proj)&&valid;
+        valid=inspect_weight("vq_rest_output_proj",model.vq_rest_output_proj)&&valid;
+        for(int cb=0;cb<15;++cb) {
+            char name[64]; std::snprintf(name,sizeof(name),"vq_rest_codebook_%02d",cb);
+            valid=inspect_weight(name,model.vq_rest_codebook[cb])&&valid;
+        }
+        if(!valid) {error_msg="VQ loaded weight validation failed";return false;}
+    }
     decoder_stage("GRAPH_BUILD_BEGIN", n_frames);
     if (!decoder_internal::ops::ensure_cached_decode_graph(*this, n_frames)) {
         return false;
