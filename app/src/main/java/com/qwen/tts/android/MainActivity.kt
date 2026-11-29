@@ -665,11 +665,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recoverInterruptedAudio() {
         if (_uiState.value.busy || _uiState.value.downloading) return
-        val audit = readIclAudit() ?: return
+        val audit = readIclAudit() ?: run {
+            _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
+            return
+        }
         val path = audit.optString("codec_checkpoint_path")
         val checkpoint = File(path)
         val text = audit.optString("recovery_text")
-        val variant = selectedVariant()
+        val variant = QwenModel.variantById(audit.optString("recovery_model_id"))
         if (!checkpoint.isFile || text.isBlank() || audit.optString("recovery_model_id") != variant.id ||
             checkpoint.name != "hybrid-${audit.optString("attempt_id")}.codec") {
             _uiState.update { it.copy(error = "No matching interrupted codec checkpoint") }
@@ -683,7 +686,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val started = SystemClock.elapsedRealtime()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val tokenizer = File(modelDir, variant.tokenizerName)
+                    val tokenizer = File(if (variant.id == "f16") File(modelRoot, "f16") else modelRoot, variant.tokenizerName)
                     require(modelSha256(tokenizer).joinToString("") { "%02x".format(it.toInt() and 255) } == audit.optString("recovery_tokenizer_sha256")) { "Tokenizer identity mismatch" }
                     require(java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) } == audit.optString("text_sha256")) { "Text identity mismatch" }
                     val native = QwenEngine()
@@ -2337,6 +2340,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Restore models from backup") }
+        Text(state.status)
+        state.error?.let { Text(it) }
         OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
         OutlinedButton(onClick = { sessionBackupLauncher.launch("voicestudio-session.zip") },
