@@ -1982,6 +1982,15 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = state.modelReady && !state.busy && !state.downloading && state.iclWav != null && state.iclText.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Export independent reference encoding") }
+        val referenceAuditBlocked = when {
+            state.downloading -> "Model download in progress"
+            state.busy -> "Engine is busy"
+            !state.modelReady -> "Load the model first"
+            state.iclWav == null -> "Select reference audio first"
+            state.iclText.isBlank() -> "Enter the reference transcript first"
+            else -> null
+        }
+        referenceAuditBlocked?.let { Text(it) }
         OutlinedButton(
             onClick = { auditLauncher.launch("voicestudio-model-audit.json") },
             enabled = state.modelReady && !state.busy && !state.downloading,
