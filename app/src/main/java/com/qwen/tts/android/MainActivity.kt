@@ -1286,6 +1286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_TALKER_LAYER_PROBE", "1", true)
                         val outcome = native.synthesizeIcl(text, prompt.absolutePath, params)
                         trace.appendText("\nPROBE_END success=${outcome.success} error=${outcome.errorMsg}\n")
+                        check(outcome.success) { outcome.errorMsg ?: "Native probe failed; export diagnostics" }
                     } finally {
                         android.system.Os.unsetenv("VOICESTUDIO_TALKER_LAYER_PROBE")
                         android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
