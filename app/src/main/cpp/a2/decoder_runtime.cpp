@@ -146,7 +146,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     decoder_stage("GRAPH_COMPUTE_END", n_frames);
     timing.graph_compute_ms = now_ms() - t_compute_start;
 
-    if (state.backend_cpu && std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+    if (state.backend_cpu && std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE") && std::getenv("VOICESTUDIO_DECODER_TRACE")) {
         ggml_backend_sched_synchronize(state.sched);
         for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
             auto * t = ggml_graph_node(gf, i);
