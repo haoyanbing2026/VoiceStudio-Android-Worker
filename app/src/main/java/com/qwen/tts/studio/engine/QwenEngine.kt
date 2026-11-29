@@ -84,6 +84,10 @@ class QwenEngine : AutoCloseable {
     }
     private external fun nativeGetIclTermination(): Int
     fun getEosTrace(): String = nativeGetEosTrace()
+    private external fun nativeRecoverCodec(checkpoint: String, tokenizer: String): FloatArray?
+    fun recoverCodec(checkpoint: String, tokenizer: String): FloatArray? =
+        nativeRecoverCodec(checkpoint, tokenizer)
+
     private external fun nativeGetEosTrace(): String
     fun getTransformerStageMs(): DoubleArray = nativeGetTransformerStageMs()
     private external fun nativeGetTransformerStageMs(): DoubleArray
