@@ -97,10 +97,32 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    if (impl_->state.backend_cpu) {
+        for (const char * name : {"hidden_states", "logits"}) {
+            auto * tensor = ggml_graph_get_tensor(gf, name);
+            if (!tensor || tensor->op != GGML_OP_DUP) {
+                error_msg_ = "Missing Talker host staging node";
+                return false;
+            }
+            ggml_backend_sched_set_tensor_backend(impl_->state.sched, tensor, impl_->state.backend_cpu);
+        }
+        vs_gpu_stage("prefill_forward HOST_OUTPUT_ASSIGNED");
+    }
     vs_gpu_stage("prefill_forward ALLOC_BEGIN");
     if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
         error_msg_ = "Failed to allocate graph";
         return false;
+    }
+    if (impl_->state.backend_cpu) {
+        for (const char * name : {"hidden_states", "logits"}) {
+            auto * tensor = ggml_graph_get_tensor(gf, name);
+            if (!tensor || !tensor->buffer || !ggml_backend_buffer_is_host(tensor->buffer)) {
+                error_msg_ = "Talker output is not host resident";
+                ggml_backend_sched_reset(impl_->state.sched);
+                return false;
+            }
+        }
+        vs_gpu_stage("prefill_forward HOST_OUTPUT_VALID");
     }
     vs_gpu_stage("prefill_forward ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
@@ -321,10 +343,32 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    if (impl_->state.backend_cpu) {
+        for (const char * name : {"hidden_states", "logits"}) {
+            auto * tensor = ggml_graph_get_tensor(gf, name);
+            if (!tensor || tensor->op != GGML_OP_DUP) {
+                error_msg_ = "Missing Talker host staging node";
+                return false;
+            }
+            ggml_backend_sched_set_tensor_backend(impl_->state.sched, tensor, impl_->state.backend_cpu);
+        }
+        vs_gpu_stage("step HOST_OUTPUT_ASSIGNED");
+    }
     vs_gpu_stage("step ALLOC_BEGIN");
     if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
         error_msg_ = "Failed to allocate graph";
         return false;
+    }
+    if (impl_->state.backend_cpu) {
+        for (const char * name : {"hidden_states", "logits"}) {
+            auto * tensor = ggml_graph_get_tensor(gf, name);
+            if (!tensor || !tensor->buffer || !ggml_backend_buffer_is_host(tensor->buffer)) {
+                error_msg_ = "Talker output is not host resident";
+                ggml_backend_sched_reset(impl_->state.sched);
+                return false;
+            }
+        }
+        vs_gpu_stage("step HOST_OUTPUT_VALID");
     }
     vs_gpu_stage("step ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
