@@ -682,8 +682,8 @@ tts_result Qwen3TTS::synthesize_with_voice(const std::string & text,
             if (params.print_progress) {
                 if (n_code_ref_samples != n_ref_samples) {
                     fprintf(stderr,
-                            "Reference audio truncated for ICL codes: %d -> %d samples\n",
-                            n_ref_samples, n_code_ref_samples);
+                            "Reference audio retained for ICL codes: %d samples\n",
+                            n_code_ref_samples);
                 }
                 fprintf(stderr, "Reference audio tokenized: %d frames x %d codebooks\n",
                         reference_codes.n_frames, reference_codes.n_codebooks);
@@ -1132,10 +1132,8 @@ bool Qwen3TTS::extract_icl_prompt(const std::string & reference_audio,
                                           error_msg_)) {
         return false;
     }
-    if (n_code_ref_samples != (int32_t) ref_samples.size()) {
-        fprintf(stderr, "  ICL reference audio truncated for codes: %zu -> %d samples\n",
-                ref_samples.size(), n_code_ref_samples);
-    }
+    fprintf(stderr, "  ICL reference audio retained for codes: %d samples\n",
+            n_code_ref_samples);
     const int64_t t_speech_encode_start = get_time_ms();
     if (!speech_encoder_.encode(ref_samples.data(), n_code_ref_samples,
                                 extracted.reference_codes)) {
