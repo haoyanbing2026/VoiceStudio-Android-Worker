@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <cmath>
 
 namespace qwen3_tts {
 
@@ -215,6 +216,10 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
             continue;
         }
 
+        // Preserve the on-disk FP16 values exactly while avoiding FP16 predictor matmul kernels.
+        if (type == GGML_TYPE_F16 && strncmp(name, "code_pred.", 10) == 0) {
+            type = GGML_TYPE_F32;
+        }
         struct ggml_tensor * tensor = ggml_new_tensor(impl->model.ctx, type, n_dims, ne);
         if (!tensor) {
             error_msg = "Failed to create tensor: " + std::string(name);
@@ -339,7 +344,9 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
         }
 
         struct ggml_tensor * tensor = it->second;
-        size_t nbytes = ggml_nbytes(tensor);
+        const size_t dst_bytes = ggml_nbytes(tensor);
+        const bool promote = gguf_get_tensor_type(ctx, i) == GGML_TYPE_F16 && tensor->type == GGML_TYPE_F32;
+        const size_t nbytes = promote ? dst_bytes / 2 : dst_bytes;
 
         if (gguf_get_tensor_size(ctx, i) != nbytes) {
             error_msg = "GGUF tensor byte size mismatch: " + std::string(name);
@@ -367,7 +374,23 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
             return false;
         }
 
-        ggml_backend_tensor_set(tensor, read_buf.data(), 0, nbytes);
+        if (promote) {
+            std::vector<float> converted(nbytes / sizeof(ggml_fp16_t));
+            for (size_t j = 0; j < converted.size(); ++j) {
+                ggml_fp16_t half;
+                memcpy(&half, read_buf.data() + j * sizeof(half), sizeof(half));
+                converted[j] = ggml_fp16_to_fp32(half);
+                if (!std::isfinite(converted[j])) {
+                    error_msg = "A2.9.6: nonfinite FP16 source weight: " + std::string(name) + " index " + std::to_string(j);
+                    fclose(f);
+                    release_preferred_backend(backend);
+                    return false;
+                }
+            }
+            ggml_backend_tensor_set(tensor, converted.data(), 0, dst_bytes);
+        } else {
+            ggml_backend_tensor_set(tensor, read_buf.data(), 0, nbytes);
+        }
     }
 
     fclose(f);
