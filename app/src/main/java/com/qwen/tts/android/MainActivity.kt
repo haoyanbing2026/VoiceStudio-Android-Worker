@@ -690,6 +690,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(busy = true, loaded = false, status = "Recovering audio on CPU", error = null) }
         viewModelScope.launch {
             val started = SystemClock.elapsedRealtime()
+            val stageFile = File(path + ".stages")
+            val initialLength = stageFile.length()
+            val ticker = launch {
+                while (true) {
+                    val stage = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (stageFile.length() > initialLength)
+                                stageFile.readLines().lastOrNull()?.substringAfter(" ") ?: "Validating"
+                            else "Validating"
+                        }.getOrDefault("Validating")
+                    }
+                    val seconds = (SystemClock.elapsedRealtime() - started) / 1000
+                    _uiState.update { it.copy(status = "CPU recovery: $stage ($seconds s)") }
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val tokenizer = File(if (variant.id == "f16") File(modelRoot, "f16") else modelRoot, variant.tokenizerName)
@@ -703,12 +719,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } finally { native.close() }
                 }
             }
+            ticker.cancel()
             result.fold(onSuccess = { audio ->
                 lastIclAudit = audit
                 generatedAudio = audio
                 val elapsed = SystemClock.elapsedRealtime() - started
-                persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit)
-                _uiState.update { it.copy(busy = false, status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
+                _uiState.update { it.copy(status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
+                persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit).join()
+                _uiState.update { it.copy(busy = false) }
                 playAudio()
             }, onFailure = { e ->
                 _uiState.update { it.copy(busy = false, status = "Recovery failed", error = e.message) }
@@ -1809,8 +1827,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceId: String?,
         synthesisMillis: Long,
         audit: org.json.JSONObject? = null,
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
+    ): Job {
+        return viewModelScope.launch(Dispatchers.IO) {
             try {
             generationDir.mkdirs()
             val file = File(generationDir, "generation-${System.currentTimeMillis()}.wav")
