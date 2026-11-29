@@ -845,7 +845,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadModel() {
-        if (_uiState.value.downloading) return
+        if (_uiState.value.downloading || _uiState.value.busy) return
         viewModelScope.launch {
             val variant = selectedVariant()
             startBusy(status = "Preparing model download", downloading = true)
@@ -1533,6 +1533,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             lastError?.let { throw it }
             completedBytes += file.sizeBytes
+            _uiState.update { it.copy(downloadBytes = completedBytes, downloadProgress = completedBytes.toFloat() / variant.totalBytes.toFloat()) }
         }
     }
 
