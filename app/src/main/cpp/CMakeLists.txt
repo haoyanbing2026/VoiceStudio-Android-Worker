@@ -117,13 +117,17 @@ target_link_libraries(speech_tokenizer_encoder PUBLIC Threads::Threads)
 
 add_library(audio_tokenizer_decoder STATIC
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_cache.cpp"
-    "${QWEN3_TTS_ROOT}/src/decoder/decoder_graph.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/decoder_graph.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_layers.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_runtime.cpp"
     "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
 )
 target_include_directories(audio_tokenizer_decoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
+option(VOICESTUDIO_A27_MERGED_VQ_PROJECTION "Merge shared residual VQ projections" ON)
+if (VOICESTUDIO_A27_MERGED_VQ_PROJECTION)
+    target_compile_definitions(audio_tokenizer_decoder PRIVATE VOICESTUDIO_A27_MERGED_VQ_PROJECTION)
+endif()
 qwen3_link_ggml(audio_tokenizer_decoder)
 target_link_libraries(audio_tokenizer_decoder PUBLIC Threads::Threads)
 
