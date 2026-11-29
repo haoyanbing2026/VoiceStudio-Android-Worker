@@ -133,8 +133,10 @@ bool align_icl_reference_sample_count(int32_t n_samples,
         return false;
     }
 
-    aligned_samples = (n_samples / qwen3_tts_codec_hop_length) *
-        qwen3_tts_codec_hop_length;
+    // Match the Qwen3-TTS Python tokenizer's ceil-based frame handling.
+    // Keep the complete reference waveform; the tokenizer encoder applies
+    // its own causal right-padding for the final partial codec frame.
+    aligned_samples = n_samples;
     return true;
 }
 
