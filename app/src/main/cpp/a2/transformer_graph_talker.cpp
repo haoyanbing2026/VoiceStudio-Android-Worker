@@ -109,6 +109,7 @@ struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTST
 
         probe_tensor("q_post_rope", Qcur);
         probe_tensor("k_post_rope", Kcur);
+        probe_tensor("v_write", Vcur);
         struct ggml_tensor * k_cache = impl->state.cache.k_cache[il];
         struct ggml_tensor * v_cache = impl->state.cache.v_cache[il];
 
