@@ -334,8 +334,23 @@ bool load_tensor_data_from_file(
     std::string & error_msg,
     enum ggml_backend_dev_type preferred_backend_type
 ) {
-    ggml_backend_t backend = init_backend_by_type(preferred_backend_type);
     const backend_preference preference = get_backend_preference();
+#ifdef QWEN3_TTS_VULKAN_ENABLED
+    // Decoder-only tensor maps must use the same device as the hybrid decoder.
+    if (preference == backend_preference::auto_select && !tensors.empty()) {
+        bool decoder_only = true;
+        for (const auto & entry : tensors) {
+            if (entry.first.compare(0, 8, "tok_dec.") != 0) {
+                decoder_only = false;
+                break;
+            }
+        }
+        if (decoder_only && ggml_backend_vk_get_device_count() > 0) {
+            preferred_backend_type = GGML_BACKEND_DEVICE_TYPE_GPU;
+        }
+    }
+#endif
+    ggml_backend_t backend = init_backend_by_type(preferred_backend_type);
     const bool allow_fallback = preference == backend_preference::auto_select &&
         preferred_backend_type != GGML_BACKEND_DEVICE_TYPE_CPU;
     if (!backend && allow_fallback) {
