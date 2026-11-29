@@ -723,6 +723,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
                     val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
                     report.put("last_icl_attempt", readIclAudit() ?: org.json.JSONObject.NULL)
+                    report.put("inference_journal", runCatching { inferenceJournal.readText() }.getOrDefault(""))
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        runCatching {
+                            val am = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
+                            val exits = org.json.JSONArray()
+                            am.getHistoricalProcessExitReasons(null, 0, 5).forEach { exit ->
+                                exits.put(org.json.JSONObject().put("timestamp", exit.timestamp)
+                                    .put("reason", exit.reason).put("status", exit.status)
+                                    .put("description", exit.description).put("pss_kb", exit.pss).put("rss_kb", exit.rss))
+                            }
+                            report.put("process_exit_history", exits)
+                        }
+                    }
                     val resolver = getApplication<Application>().contentResolver
                     (resolver.openOutputStream(uri, "wt") ?: error("Cannot open report destination")).use {
                         it.write(report.toString(2).toByteArray(Charsets.UTF_8))
@@ -922,6 +935,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val inferenceJournal get() = File(getApplication<Application>().filesDir, "inference-journal.txt")
+
+    @Synchronized
+    private fun journalInference(stage: String) {
+        runCatching {
+            val f = inferenceJournal
+            if (f.length() > 512 * 1024) {
+                val old = File(f.parentFile, "inference-journal.previous.txt")
+                old.delete()
+                f.renameTo(old)
+            }
+            java.io.FileOutputStream(f, true).use { out ->
+                out.write(("${System.currentTimeMillis()} $stage\n").toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+        }
+    }
+
     fun synthesize() {
         val request = _uiState.value
         val text = request.text.trim()
@@ -934,8 +965,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val result = runCatching {
                 withContext(Dispatchers.IO) {
+                    journalInference("START model=${variant.id} chars=${text.length} icl=${request.useIcl}")
                     val native = ensureEngineLoaded(variant)
+                    journalInference("LOADED backend=${native.getActiveBackendName()}")
+                    var lastJournalFrame = -25
                     native.setProgressCallback { frames, maxTokens ->
+                        if (frames - lastJournalFrame >= 25) {
+                            lastJournalFrame = frames
+                            journalInference("FRAMES $frames / $maxTokens")
+                        }
                         _uiState.update {
                             it.copy(
                                 loaded = true,
@@ -969,7 +1007,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _uiState.update { it.copy(status = "Preparing full ICL prompt") }
                             val preparation = org.json.JSONObject()
                             val prepStart = SystemClock.elapsedRealtime()
+                            journalInference("REFERENCE_BEGIN")
                             val prompt = iclPrompt(native, request, variant, preparation)
+                            journalInference("REFERENCE_END")
                             preparation.put("prompt_prepare_ms", SystemClock.elapsedRealtime() - prepStart)
                             val auditStart = SystemClock.elapsedRealtime()
                             val audit = runCatching {
@@ -992,7 +1032,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             saveIclAudit(audit)
                             try {
                                 val nativeStart = SystemClock.elapsedRealtime()
+                                journalInference("NATIVE_BEGIN language=${params.languageId} limit=${params.maxAudioTokens}")
                                 val outcome = native.synthesizeIcl(text, prompt.absolutePath, params)
+                                journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
                                 audit.put("tokenize_ms", outcome.tokenizeMs)
                                 audit.put("encode_ms", outcome.encodeMs)
