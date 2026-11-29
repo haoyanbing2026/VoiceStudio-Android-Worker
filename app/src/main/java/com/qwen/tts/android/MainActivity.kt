@@ -1034,7 +1034,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             try {
                                 val nativeStart = SystemClock.elapsedRealtime()
                                 journalInference("NATIVE_BEGIN language=${params.languageId} limit=${params.maxAudioTokens}")
-                                val outcome = native.synthesizeIcl(text, prompt.absolutePath, params)
+                                val checkpoint = File(prompt.parentFile, "hybrid-${audit.getString("attempt_id")}.codec")
+                                val hybrid = _uiState.value.selectedBackendId == "hybrid"
+                                if (hybrid) {
+                                    audit.put("codec_checkpoint_path", checkpoint.absolutePath)
+                                    saveIclAudit(audit)
+                                    android.system.Os.setenv("VOICESTUDIO_CODEC_CHECKPOINT", checkpoint.absolutePath, true)
+                                }
+                                val outcome = try {
+                                    native.synthesizeIcl(text, prompt.absolutePath, params)
+                                } finally {
+                                    if (hybrid) android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
+                                }
+                                if (outcome.success && outcome.audio != null && hybrid) checkpoint.delete()
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
                                 audit.put("tokenize_ms", outcome.tokenizeMs)
