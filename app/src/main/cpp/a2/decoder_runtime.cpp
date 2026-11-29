@@ -133,6 +133,25 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         ggml_backend_tensor_set(state.decode_positions_tensor, positions_buf.data(), 0,
                                 (size_t) n_frames * sizeof(int32_t));
     }
+    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) {
+        ggml_backend_sched_synchronize(state.sched);
+        std::vector<int32_t> actual(n_frames);
+        for (int cb=0; cb<cfg.n_codebooks; ++cb) {
+            decoder_stage("CODEBOOK_READ_BEGIN", cb);
+            ggml_backend_tensor_get(state.decode_code_tensors[cb], actual.data(), 0,
+                                    actual.size()*sizeof(int32_t));
+            int mismatch=0;
+            for(int j=0;j<n_frames;++j)
+                if(actual[j]!=codebook_input_bufs[cb][j]) ++mismatch;
+            decoder_stage("CODEBOOK_READ_END", cb);
+            decoder_stage("CODEBOOK_MISMATCH", mismatch);
+            if(mismatch) {
+                error_msg="Codec input upload mismatch";
+                ggml_backend_sched_reset(state.sched);
+                return false;
+            }
+        }
+    }
     decoder_stage("INPUT_UPLOAD_END", n_frames);
     timing.input_upload_ms = now_ms() - t_upload_start;
 
@@ -158,6 +177,15 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             std::fprintf(f, "%lld TENSOR_BEGIN %s type=%d bytes=%zu backend=%s\n",
                 (long long)now_ms(), name, (int)t->type, ggml_nbytes(t),
                 ggml_backend_sched_get_tensor_backend(state.sched,t)==state.backend && state.backend_cpu ? "GPU" : "CPU_OR_OTHER");
+            for (int j=0;j<GGML_MAX_SRC;++j) {
+                auto * src=t->src[j];
+                if (!src) continue;
+                auto backend=ggml_backend_sched_get_tensor_backend(state.sched,src);
+                std::fprintf(f,"TENSOR_SOURCE %s slot=%d name=%s type=%d backend=%s\n",
+                    name,j,src->name,(int)src->type,
+                    backend==state.backend && state.backend_cpu ? "GPU" :
+                    backend ? "CPU_OR_OTHER" : "UNASSIGNED");
+            }
             std::fflush(f); fsync(fileno(f)); std::fclose(f);
             if (!t->buffer || !ggml_is_contiguous(t) ||
                 (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16)) {
