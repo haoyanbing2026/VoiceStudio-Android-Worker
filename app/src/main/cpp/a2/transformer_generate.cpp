@@ -11,6 +11,7 @@
 
 namespace qwen3_tts {
 thread_local int a2_termination = 0;
+thread_local std::string a294_eos_trace;
 thread_local double a26_stage_ms[4] = {};
 using a26_clock = std::chrono::steady_clock;
 struct A26StageTimer {
@@ -38,6 +39,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                               int32_t n_reference_codebooks,
                               const tts_code_frame_callback_t * frame_callback) {
     a2_termination = 1;
+    a294_eos_trace.clear();
     for (auto & value : a26_stage_ms) value = 0;
 #ifdef QWEN3_TTS_TIMING
     using clk = std::chrono::high_resolution_clock;
@@ -210,6 +212,10 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                 if (logits[i] > eos_logit) ++eos_rank;
             }
             const int32_t best = transformer_argmax(logits.data(), cfg.codec_vocab_size);
+            char diagnostic[256];
+            snprintf(diagnostic, sizeof(diagnostic), "frame=%d eos_logit=%.6f rank=%d best=%d best_logit=%.6f\n",
+                     frame, eos_logit, eos_rank, best, logits[best]);
+            if (a294_eos_trace.size() < 65536) a294_eos_trace += diagnostic;
             fprintf(stderr, "[A2-EOS] lang=%d frame=%d eos_logit=%.6f rank=%d best=%d best_logit=%.6f\n",
                     language_id, frame, eos_logit, eos_rank, best, logits[best]);
         }
