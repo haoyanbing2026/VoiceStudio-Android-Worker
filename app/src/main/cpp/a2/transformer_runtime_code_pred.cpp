@@ -93,6 +93,7 @@ bool TTSTransformer::predict_codes(const float * hidden, const int32_t * prev_co
         error_msg_ = "Failed to allocate code predictor graph";
         return false;
     }
+    vs_gpu_stage("code_pred ALLOC_END_UPLOAD_BEGIN");
 
     struct ggml_tensor * inp_hidden = ggml_graph_get_tensor(gf, "inp_hidden");
     if (inp_hidden) {
@@ -106,6 +107,7 @@ bool TTSTransformer::predict_codes(const float * hidden, const int32_t * prev_co
         }
     }
 
+    vs_gpu_stage("code_pred UPLOAD_END");
     vs_gpu_stage("code_pred COMPUTE_BEGIN");
     if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
         error_msg_ = "Failed to compute code predictor graph";
@@ -113,7 +115,7 @@ bool TTSTransformer::predict_codes(const float * hidden, const int32_t * prev_co
         return false;
     }
     ggml_backend_sched_synchronize(impl_->state.sched);
-    vs_gpu_stage("code_pred COMPUTE_SYNC_END");
+    vs_gpu_stage("code_pred COMPUTE_SYNC_END_READ_BEGIN");
 
     output.resize((cfg.n_codebooks - 1) * cfg.code_pred_vocab_size);
 
@@ -396,6 +398,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             error_msg_ = "Failed to allocate code predictor prefill graph";
             return false;
         }
+    vs_gpu_stage("code_pred_prefill ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_graph_alloc_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -448,6 +451,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
 #endif
+    vs_gpu_stage("code_pred_prefill UPLOAD_END");
     vs_gpu_stage("code_pred_prefill COMPUTE_BEGIN");
         if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
             error_msg_ = "Failed to compute code predictor prefill graph";
@@ -455,7 +459,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             return false;
         }
         ggml_backend_sched_synchronize(impl_->state.sched);
-    vs_gpu_stage("code_pred_prefill COMPUTE_SYNC_END");
+    vs_gpu_stage("code_pred_prefill COMPUTE_SYNC_END_READ_BEGIN");
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -550,6 +554,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             error_msg_ = "Failed to allocate code predictor step graph";
             return false;
         }
+    vs_gpu_stage("code_pred_step ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_graph_alloc_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -599,6 +604,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
 #endif
+    vs_gpu_stage("code_pred_step UPLOAD_END");
     vs_gpu_stage("code_pred_step COMPUTE_BEGIN");
         if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
             error_msg_ = "Failed to compute code predictor step graph";
@@ -606,7 +612,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             return false;
         }
         ggml_backend_sched_synchronize(impl_->state.sched);
-    vs_gpu_stage("code_pred_step COMPUTE_SYNC_END");
+    vs_gpu_stage("code_pred_step COMPUTE_SYNC_END_READ_BEGIN");
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
