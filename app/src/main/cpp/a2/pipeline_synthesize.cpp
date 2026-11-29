@@ -92,6 +92,27 @@ bool write_codes_file(const std::string & path,
     return true;
 }
 
+// Recovery reader: reject truncated, oversized or out-of-range codec data.
+bool read_codec_checkpoint(const std::string & path, std::vector<int32_t> & codes,
+                           int32_t & frames, int32_t & reference_frames) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return false;
+    const auto bytes = in.tellg();
+    in.seekg(0);
+    uint32_t header[4] = {};
+    if (!in.read(reinterpret_cast<char *>(header), sizeof(header))) return false;
+    if (header[0] != 0x56534331u || header[1] == 0 || header[1] > 16384 ||
+        header[2] != 16 || header[3] >= header[1]) return false;
+    const size_t count = (size_t)header[1] * header[2];
+    if (bytes != std::streamoff(sizeof(header) + count * sizeof(int32_t))) return false;
+    codes.resize(count);
+    if (!in.read(reinterpret_cast<char *>(codes.data()), count * sizeof(int32_t))) return false;
+    for (const auto code : codes) if (code < 0 || code >= 2048) return false;
+    frames = (int32_t)header[1];
+    reference_frames = (int32_t)header[3];
+    return true;
+}
+
 uint64_t fnv1a_append(uint64_t hash, const void * data, size_t bytes) {
     const uint8_t * ptr = static_cast<const uint8_t *>(data);
     for (size_t i = 0; i < bytes; ++i) {
