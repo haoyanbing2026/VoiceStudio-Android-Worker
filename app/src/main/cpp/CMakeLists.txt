@@ -150,7 +150,7 @@ add_library(audio_tokenizer_decoder STATIC
     "${CMAKE_CURRENT_LIST_DIR}/a2/decoder_graph.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_layers.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_loader.cpp"
-    "${QWEN3_TTS_ROOT}/src/decoder/decoder_runtime.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/decoder_runtime.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
 )
 target_include_directories(audio_tokenizer_decoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
