@@ -1234,16 +1234,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     journalInference("LOADED backend=${native.getActiveBackendName()}")
                     var lastJournalFrame = -25
                     native.setProgressCallback { frames, maxTokens ->
-                        if (frames - lastJournalFrame >= 25) {
+                        if (maxTokens == 0) {
+                            journalInference("DECODE_PHASE frames=$frames")
+                        } else if (frames - lastJournalFrame >= 25) {
                             lastJournalFrame = frames
                             journalInference("FRAMES $frames / $maxTokens")
                         }
                         _uiState.update {
                             it.copy(
                                 loaded = true,
-                                status = "Generating speech codes",
+                                status = if (maxTokens == 0) "Decoding audio (speech codes complete)" else "Generating speech codes",
                                 synthesisFrames = frames,
-                                maxAudioTokens = maxTokens,
+                                maxAudioTokens = if (maxTokens == 0) it.maxAudioTokens else maxTokens,
                             )
                         }
                     }
