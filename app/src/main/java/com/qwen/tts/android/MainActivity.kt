@@ -794,7 +794,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     audit.put("time_ms", outcome.timeMs)
                                     audit.put("decode_frames", outcome.decodeFrames)
                                     audit.put("decode_samples", outcome.decodeSamples)
-                                    audit.put("eos_status", "not_exposed_by_native_api")
+                                    audit.put("eos_status", native.getIclTermination())
                                     saveIclAudit(audit)
                                 }
                                 outcome
