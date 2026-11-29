@@ -419,6 +419,15 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         t0 = clk::now();
 #endif
     vs_gpu_stage("code_pred_prefill ALLOC_BEGIN");
+        if (impl_->state.backend_cpu) {
+            auto * staging = ggml_graph_get_tensor(gf, "logits");
+            if (!staging || staging->op != GGML_OP_DUP) {
+                error_msg_ = "A2.13 predictor staging node missing";
+                ggml_backend_sched_reset(impl_->state.sched);
+                return false;
+            }
+            ggml_backend_sched_set_tensor_backend(impl_->state.sched, staging, impl_->state.backend_cpu);
+        }
         if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
             error_msg_ = "Failed to allocate code predictor prefill graph";
             return false;
@@ -500,6 +509,11 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
 #endif
+        if (impl_->state.backend_cpu && (!logits->buffer || !ggml_backend_buffer_is_host(logits->buffer))) {
+            error_msg_ = "A2.13 predictor logits staging is not host accessible";
+            ggml_backend_sched_reset(impl_->state.sched);
+            return false;
+        }
         if (logits->type != GGML_TYPE_F32 || ggml_nbytes(logits) < logits_data.size() * sizeof(float)) {
             error_msg_ = "A2.9.5: unexpected code predictor logits tensor type or size";
             ggml_backend_sched_reset(impl_->state.sched);
@@ -584,6 +598,15 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         t0 = clk::now();
 #endif
     vs_gpu_stage("code_pred_step ALLOC_BEGIN");
+        if (impl_->state.backend_cpu) {
+            auto * staging = ggml_graph_get_tensor(gf, "logits");
+            if (!staging || staging->op != GGML_OP_DUP) {
+                error_msg_ = "A2.13 predictor staging node missing";
+                ggml_backend_sched_reset(impl_->state.sched);
+                return false;
+            }
+            ggml_backend_sched_set_tensor_backend(impl_->state.sched, staging, impl_->state.backend_cpu);
+        }
         if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
             error_msg_ = "Failed to allocate code predictor step graph";
             return false;
@@ -662,6 +685,11 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
 #ifdef QWEN3_TTS_TIMING
         t0 = clk::now();
 #endif
+        if (impl_->state.backend_cpu && (!logits->buffer || !ggml_backend_buffer_is_host(logits->buffer))) {
+            error_msg_ = "A2.13 predictor logits staging is not host accessible";
+            ggml_backend_sched_reset(impl_->state.sched);
+            return false;
+        }
         if (logits->type != GGML_TYPE_F32 || ggml_nbytes(logits) < logits_data.size() * sizeof(float)) {
             error_msg_ = "A2.9.5: unexpected code predictor logits tensor type or size";
             ggml_backend_sched_reset(impl_->state.sched);
