@@ -204,6 +204,11 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     cur = ggml_tanh(ctx0, cur);
     cur = ggml_reshape_1d(ctx0, cur, cur->ne[0]);
 
+    // Materialize the final view in a distinct tensor for scheduler-managed readback.
+    if (state.backend_cpu) {
+        ggml_set_name(cur, "audio_device_view");
+        cur = ggml_dup(ctx0, cur);
+    }
     ggml_set_name(cur, "audio");
     ggml_set_output(cur);
 
