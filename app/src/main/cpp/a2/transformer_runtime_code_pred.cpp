@@ -93,6 +93,7 @@ bool TTSTransformer::predict_codes(const float * hidden, const int32_t * prev_co
         ggml_backend_sched_reset(impl_->state.sched);
         return false;
     }
+    ggml_backend_sched_synchronize(impl_->state.sched);
 
     output.resize((cfg.n_codebooks - 1) * cfg.code_pred_vocab_size);
 
@@ -429,6 +430,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             ggml_backend_sched_reset(impl_->state.sched);
             return false;
         }
+        ggml_backend_sched_synchronize(impl_->state.sched);
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -574,6 +576,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             ggml_backend_sched_reset(impl_->state.sched);
             return false;
         }
+        ggml_backend_sched_synchronize(impl_->state.sched);
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
