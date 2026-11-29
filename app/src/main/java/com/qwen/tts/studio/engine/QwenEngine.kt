@@ -83,6 +83,8 @@ class QwenEngine : AutoCloseable {
         else -> "NOT_STARTED"
     }
     private external fun nativeGetIclTermination(): Int
+    fun getEosTrace(): String = nativeGetEosTrace()
+    private external fun nativeGetEosTrace(): String
     fun getTransformerStageMs(): DoubleArray = nativeGetTransformerStageMs()
     private external fun nativeGetTransformerStageMs(): DoubleArray
 
