@@ -140,10 +140,13 @@ struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTST
         struct ggml_tensor * KQV_fa = ggml_flash_attn_ext(ctx0, Q, K, V, inp_mask,
                                                           1.0f / sqrtf((float) head_dim), 0.0f, 0.0f);
         ggml_flash_attn_ext_set_prec(KQV_fa, GGML_PREC_F32);
+        probe_tensor("attention_out", KQV_fa);
         cur = ggml_cont_2d(ctx0, KQV_fa, n_head * head_dim, n_tokens);
 
         cur = ggml_mul_mat(ctx0, layer.attn_output, cur);
+        probe_tensor("attention_projection", cur);
         cur = ggml_add(ctx0, cur, inpL);
+        probe_tensor("attention_residual", cur);
         struct ggml_tensor * inpFF = cur;
 
         cur = ggml_rms_norm(ctx0, inpFF, eps);
