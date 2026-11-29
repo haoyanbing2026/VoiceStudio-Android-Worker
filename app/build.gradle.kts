@@ -45,17 +45,26 @@ android {
         applicationId = "com.voicestudio.android.worker"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-a1"
+        versionCode = 3
+        versionName = "0.3.1-a2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        create("stableRelease") {
+            storeFile = System.getenv("VS_SIGNING_STORE")?.let { file(it) }
+            storePassword = System.getenv("VS_SIGNING_STORE_PASSWORD")
+            keyAlias = System.getenv("VS_SIGNING_KEY_ALIAS")
+            keyPassword = System.getenv("VS_SIGNING_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("stableRelease")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
