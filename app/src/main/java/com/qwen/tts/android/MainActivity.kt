@@ -662,6 +662,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return this
     }
 
+    fun recoverInterruptedAudio() {
+        if (_uiState.value.busy || _uiState.value.downloading) return
+        val audit = readIclAudit() ?: return
+        val path = audit.optString("codec_checkpoint_path")
+        val checkpoint = File(path)
+        val text = audit.optString("recovery_text")
+        val variant = selectedVariant()
+        if (!checkpoint.isFile || text.isBlank() || audit.optString("recovery_model_id") != variant.id ||
+            checkpoint.name != "hybrid-${audit.optString("attempt_id")}.codec") {
+            _uiState.update { it.copy(error = "No matching interrupted codec checkpoint") }
+            return
+        }
+        stopAudio()
+        engine?.close()
+        engine = null
+        _uiState.update { it.copy(busy = true, loaded = false, status = "Recovering audio on CPU", error = null) }
+        viewModelScope.launch {
+            val started = SystemClock.elapsedRealtime()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tokenizer = File(modelDir, variant.tokenizerName)
+                    require(modelSha256(tokenizer).joinToString("") { "%02x".format(it.toInt() and 255) } == audit.optString("recovery_tokenizer_sha256")) { "Tokenizer identity mismatch" }
+                    require(java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) } == audit.optString("text_sha256")) { "Text identity mismatch" }
+                    val native = QwenEngine()
+                    try {
+                        check(native.setBackendPreference(QwenEngine.BACKEND_CPU))
+                        native.setCpuThreads(selectedCpuThreadCount())
+                        native.recoverCodec(path, tokenizer.absolutePath) ?: error("CPU codec recovery failed")
+                    } finally { native.close() }
+                }
+            }
+            result.fold(onSuccess = { audio ->
+                lastIclAudit = audit
+                generatedAudio = audio
+                val elapsed = SystemClock.elapsedRealtime() - started
+                persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit)
+                _uiState.update { it.copy(busy = false, status = "Recovered speech ready", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
+                playAudio()
+            }, onFailure = { e ->
+                _uiState.update { it.copy(busy = false, status = "Recovery failed", error = e.message) }
+            })
+        }
+    }
+
     fun backupSession(uri: Uri) = transferSession(uri, false)
     fun restoreSessionBackup(uri: Uri) = transferSession(uri, true)
 
@@ -1190,6 +1234,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val hybrid = _uiState.value.selectedBackendId == "hybrid"
                                 if (hybrid) {
                                     audit.put("codec_checkpoint_path", checkpoint.absolutePath)
+                                    audit.put("recovery_text", text)
+                                    audit.put("recovery_model_id", variant.id)
+                                    audit.put("recovery_tokenizer_sha256", modelSha256(File(modelDir, variant.tokenizerName)).joinToString("") { "%02x".format(it.toInt() and 255) })
                                     saveIclAudit(audit)
                                     android.system.Os.setenv("VOICESTUDIO_CODEC_CHECKPOINT", checkpoint.absolutePath, true)
                                 }
@@ -2289,6 +2336,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Restore models from backup") }
+        OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
         OutlinedButton(onClick = { sessionBackupLauncher.launch("voicestudio-session.zip") },
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Back up settings + reference audio") }
         OutlinedButton(onClick = { sessionRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
