@@ -1516,6 +1516,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         return result;
     }
 
+    if (self.progress_callback_) self.progress_callback_(n_frames, 0);
     // On mobile Vulkan, avoid retaining the Talker weights and KV cache
     // alongside the full-sequence vocoder graph.
     const bool release_between_stages = self.low_mem_mode_ ||
