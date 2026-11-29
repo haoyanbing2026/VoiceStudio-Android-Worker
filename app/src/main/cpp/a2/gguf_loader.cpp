@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstring>
 #include "gguf_loader.h"
 
 #include <cstdio>
@@ -435,10 +437,36 @@ bool load_tensor_data_from_file(
             return false;
         }
         
-        ggml_backend_tensor_set(tensor, read_buf.data(), 0, nbytes);
+        const bool device_buffer = !ggml_backend_buffer_is_host(buffer);
+        if (device_buffer) {
+            constexpr size_t block = 64 * 1024;
+            for (size_t pos=0; pos<nbytes; pos+=block) {
+                const size_t len=std::min(block,nbytes-pos);
+                ggml_backend_tensor_set(tensor,read_buf.data()+pos,pos,len);
+                ggml_backend_synchronize(backend);
+            }
+            if (std::strncmp(name,"tok_dec.vq_",11)==0) {
+                std::vector<uint8_t> verify(block);
+                for(size_t pos=0;pos<nbytes;pos+=block) {
+                    const size_t len=std::min(block,nbytes-pos);
+                    ggml_backend_tensor_get(tensor,verify.data(),pos,len);
+                    if(std::memcmp(verify.data(),read_buf.data()+pos,len)!=0) {
+                        error_msg="Vulkan VQ upload verification failed: "+std::string(name)+
+                                  " offset="+std::to_string(pos);
+                        fclose(f);
+                        ggml_backend_synchronize(backend);
+                        ggml_backend_free(backend);
+                        return false;
+                    }
+                }
+            }
+        } else {
+            ggml_backend_tensor_set(tensor,read_buf.data(),0,nbytes);
+        }
     }
     
     fclose(f);
+    ggml_backend_synchronize(backend);
     ggml_backend_free(backend);
     
     return true;
