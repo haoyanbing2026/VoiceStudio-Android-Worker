@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstdio>
 
 namespace qwen3_tts {
 
@@ -142,6 +144,14 @@ struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTST
         cur = ggml_mul_mat(ctx0, layer.ffn_down, cur);
 
         inpL = ggml_add(ctx0, cur, inpFF);
+        if (std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
+            auto * probe = ggml_dup(ctx0, inpL);
+            char name[64];
+            std::snprintf(name, sizeof(name), "probe_layer_%03d", il);
+            ggml_set_name(probe, name);
+            ggml_set_output(probe);
+            ggml_build_forward_expand(gf, probe);
+        }
     }
 
     cur = inpL;
