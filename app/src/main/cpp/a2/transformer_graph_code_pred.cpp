@@ -3,6 +3,8 @@
 #include "transformer/transformer_internal.h"
 
 #include <cmath>
+#include <cstdlib>
+#include <cstdio>
 
 namespace qwen3_tts {
 
@@ -197,6 +199,14 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         }
     }
 
+    auto probe = [&](const char * name, ggml_tensor * value) {
+        if (!std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) return;
+        auto * copy = ggml_dup(ctx0, value);
+        ggml_set_name(copy, name);
+        ggml_set_output(copy);
+        ggml_build_forward_expand(gf, copy);
+    };
+    probe("pred_input_projection", cur);
     struct ggml_tensor * inpL = cur;
     const float KQscale = 1.0f / sqrtf((float) head_dim);
     int mrope_sections[GGML_MROPE_SECTIONS] = { cfg.mrope_section[0], cfg.mrope_section[1], cfg.mrope_section[2], 0 };
@@ -267,6 +277,9 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
 
         struct ggml_tensor * KQV_fa = ggml_flash_attn_ext(ctx0, Q, Kfull, Vfull, inp_mask, KQscale, 0.0f, 0.0f);
         ggml_flash_attn_ext_set_prec(KQV_fa, GGML_PREC_F32);
+        char probe_name[64];
+        std::snprintf(probe_name, sizeof(probe_name), "pred_attention_%02d", il);
+        probe(probe_name, KQV_fa);
         cur = ggml_reshape_2d(ctx0, KQV_fa, n_head * head_dim, n_tokens);
         cur = ggml_mul_mat(ctx0, layer.attn_output, cur);
         cur = ggml_add(ctx0, cur, inpL);
@@ -284,6 +297,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         cur = ggml_mul_mat(ctx0, layer.ffn_down, cur);
 
         inpL = ggml_add(ctx0, cur, inpFF);
+        std::snprintf(probe_name, sizeof(probe_name), "pred_layer_%02d", il);
+        probe(probe_name, inpL);
     }
 
     cur = inpL;
