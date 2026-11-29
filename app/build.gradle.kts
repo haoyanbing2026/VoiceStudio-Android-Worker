@@ -45,8 +45,8 @@ android {
         applicationId = "com.voicestudio.android.worker"
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.3.9-a2"
+        versionCode = 12
+        versionName = "0.3.9.1-a2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
