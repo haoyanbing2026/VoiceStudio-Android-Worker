@@ -60,6 +60,32 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    // Bound the Vulkan prefill query batch while preserving absolute positions and KV history.
+    const bool device_prefill = impl_->state.backend &&
+        ggml_backend_get_device(impl_->state.backend) &&
+        ggml_backend_dev_type(ggml_backend_get_device(impl_->state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    constexpr int32_t prefill_batch = 16;
+    if (device_prefill && n_tokens > prefill_batch) {
+        vs_gpu_stage("prefill_forward CHUNKED_BEGIN");
+        const int32_t width = impl_->model.config.hidden_size;
+        std::vector<float> combined;
+        combined.reserve((size_t)n_tokens * width);
+        for (int32_t offset = 0; offset < n_tokens; offset += prefill_batch) {
+            const int32_t count = std::min(prefill_batch, n_tokens - offset);
+            std::vector<float> chunk;
+            vs_gpu_stage("prefill_forward CHUNK_BEGIN");
+            if (!forward_prefill(prefill_embd + (size_t)offset * width, count,
+                                 n_past + offset, chunk,
+                                 offset + count == n_tokens ? logits_out : nullptr)) {
+                return false;
+            }
+            combined.insert(combined.end(), chunk.begin(), chunk.end());
+            vs_gpu_stage("prefill_forward CHUNK_END");
+        }
+        output.swap(combined);
+        vs_gpu_stage("prefill_forward CHUNKED_END");
+        return true;
+    }
     vs_gpu_stage("prefill_forward BUILD_BEGIN");
     struct ggml_cgraph * gf = transformer_internal::ops::build_prefill_forward_graph(*this, n_tokens, n_past);
     vs_gpu_stage("prefill_forward BUILD_END");
@@ -177,12 +203,12 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
     t0 = clk::now();
 #endif
     output.resize(n_tokens * impl_->model.config.hidden_size);
+    vs_gpu_stage("prefill_forward HIDDEN_READ_BEGIN");
     ggml_backend_tensor_get(hidden, output.data(), 0, output.size() * sizeof(float));
+    vs_gpu_stage("prefill_forward HIDDEN_READ_END");
 
     last_hidden_.resize(impl_->model.config.hidden_size);
-    ggml_backend_tensor_get(hidden, last_hidden_.data(),
-                            (n_tokens - 1) * impl_->model.config.hidden_size * sizeof(float),
-                            impl_->model.config.hidden_size * sizeof(float));
+    std::copy(output.end() - impl_->model.config.hidden_size, output.end(), last_hidden_.begin());
 
     if (logits_out) {
         struct ggml_tensor * logits = ggml_graph_get_tensor(gf, "logits");
