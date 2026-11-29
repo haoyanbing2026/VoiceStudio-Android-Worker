@@ -963,6 +963,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 audit.put("tokenize_ms", outcome.tokenizeMs)
                                 audit.put("encode_ms", outcome.encodeMs)
                                 audit.put("generate_ms", outcome.generateMs)
+                                val stages = native.getTransformerStageMs()
+                                if (outcome.success && stages.size == 4) {
+                                    audit.put("transformer_stages_ms", org.json.JSONObject()
+                                        .put("prefill_build", stages[0])
+                                        .put("prefill_forward", stages[1])
+                                        .put("code_predictor", stages[2])
+                                        .put("talker_forward", stages[3]))
+                                }
                                 runCatching {
                                     audit.put("status", if (outcome.success && outcome.audio != null) "native_success" else "native_failure")
                                     audit.put("error", outcome.errorMsg ?: org.json.JSONObject.NULL)
