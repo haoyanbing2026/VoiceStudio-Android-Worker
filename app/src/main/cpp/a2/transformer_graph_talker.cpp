@@ -78,6 +78,17 @@ struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTST
             Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
         }
 
+        auto probe_tensor = [&](const char * stage, ggml_tensor * value) {
+            if (!std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) return;
+            auto * probe = ggml_dup(ctx0, value);
+            char name[64];
+            std::snprintf(name, sizeof(name), "probe_layer_%03d_%s", il, stage);
+            ggml_set_name(probe, name);
+            ggml_set_output(probe);
+            ggml_build_forward_expand(gf, probe);
+        };
+        probe_tensor("q_pre_rope", Qcur);
+        probe_tensor("k_pre_rope", Kcur);
         if (cfg.use_mrope) {
             Qcur = ggml_rope_multi(ctx0, Qcur, inp_mrope_pos, nullptr,
                                    head_dim, mrope_sections, GGML_ROPE_TYPE_MROPE, 0,
@@ -96,6 +107,8 @@ struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTST
                                  rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         }
 
+        probe_tensor("q_post_rope", Qcur);
+        probe_tensor("k_post_rope", Kcur);
         struct ggml_tensor * k_cache = impl->state.cache.k_cache[il];
         struct ggml_tensor * v_cache = impl->state.cache.v_cache[il];
 
