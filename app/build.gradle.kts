@@ -9,7 +9,7 @@ val qwenOpenmp = providers.gradleProperty("qwen.openmp")
     .orElse(false)
 val qwenVulkan = providers.gradleProperty("qwen.vulkan")
     .map { it.equals("true", ignoreCase = true) }
-    .orElse(false)
+    .orElse(true)
 val qwenOpencl = providers.gradleProperty("qwen.opencl")
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
