@@ -113,7 +113,7 @@ add_library(tts_transformer STATIC
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_loader_metadata.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_loader_tensors.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_runtime.cpp"
-    "${QWEN3_TTS_ROOT}/src/transformer/transformer_runtime_code_pred.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_runtime_code_pred.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/transformer_generate.cpp"
     "${QWEN3_TTS_ROOT}/src/coreml_code_predictor_stub.cpp"
 )
