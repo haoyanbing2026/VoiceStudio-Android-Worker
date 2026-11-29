@@ -724,8 +724,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         native.setCpuThreads(selectedCpuThreadCount())
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
                         try {
+                            if (probe) android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
                             native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
-                        } finally { android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE") }
+                        } finally {
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
+                        }
                     } finally { native.close() }
                 }
             }
