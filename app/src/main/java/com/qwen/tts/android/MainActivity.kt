@@ -149,6 +149,7 @@ private val languageOptions = listOf(
 
 private val backendOptions = listOf(
     BackendOption("cpu", "CPU", QwenEngine.BACKEND_CPU),
+    BackendOption("gpu", "Vulkan GPU", QwenEngine.BACKEND_GPU),
 )
 
 private val defaultBackendOption = backendOptions.first { it.id == "cpu" }
