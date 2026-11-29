@@ -164,6 +164,16 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
     bool reached_eos = false;
     fprintf(stderr, "[A2] language_id=%d eos_id=%d max_frames=%d temperature=%.3f\n", language_id, cfg.codec_eos_id, max_len, temperature);
     for (int frame = 0; frame < max_len; ++frame) {
+        if (logits.size() < static_cast<size_t>(cfg.codec_vocab_size)) {
+            error_msg_ = "A2.9.4: invalid talker logits size at frame " + std::to_string(frame);
+            return false;
+        }
+        for (int32_t i = 0; i < cfg.codec_vocab_size; ++i) {
+            if (!std::isfinite(logits[i])) {
+                error_msg_ = "A2.9.4: nonfinite raw talker logits at frame " + std::to_string(frame) + " token " + std::to_string(i);
+                return false;
+            }
+        }
         const bool trace_frame = transformer_internal::debug_trace_should_dump_frame(trace_cfg, frame);
         if (trace_frame) {
             char raw_name[128];
