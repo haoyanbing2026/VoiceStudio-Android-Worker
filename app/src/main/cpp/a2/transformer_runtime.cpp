@@ -257,6 +257,48 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
     if (std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
         if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
             if (FILE * f = std::fopen(path, "a")) {
+                for (size_t il = 0; il < impl_->state.cache.k_cache.size(); ++il) {
+                    for (int kind = 0; kind < 2; ++kind) {
+                        auto * t = kind ? impl_->state.cache.v_cache[il] : impl_->state.cache.k_cache[il];
+                        if (!t || !t->buffer || !ggml_is_contiguous(t) ||
+                            (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16)) continue;
+                        const size_t row = t->nb[2];
+                        const size_t offset = size_t(n_past)*row;
+                        const size_t bytes = size_t(n_tokens)*row;
+                        if (offset > ggml_nbytes(t) || bytes > ggml_nbytes(t)-offset) continue;
+                        std::vector<unsigned char> raw(bytes);
+                        ggml_backend_tensor_get(t, raw.data(), offset, bytes);
+                        char name[64];
+                        std::snprintf(name, sizeof(name), "probe_layer_%03zu_%s", il, kind ? "v_write" : "k_post_rope");
+                        auto * src = ggml_graph_get_tensor(gf, name);
+                        const size_t count = bytes / ggml_type_size(t->type);
+                        if (!src || !src->buffer || src->type != GGML_TYPE_F32 ||
+                            !ggml_is_contiguous(src) || size_t(ggml_nelements(src)) != count) continue;
+                        std::vector<float> expected(count);
+                        ggml_backend_tensor_get(src, expected.data(), 0, count*sizeof(float));
+                        double sq = 0, peak = 0;
+                        size_t bad = 0;
+                        for (size_t i = 0; i < count; ++i) {
+                            float x;
+                            if (t->type == GGML_TYPE_F32) std::memcpy(&x, raw.data()+i*4, 4);
+                            else { ggml_fp16_t h; std::memcpy(&h, raw.data()+i*2, 2); x = ggml_fp16_to_fp32(h); }
+                            float y = expected[i];
+                            if (t->type == GGML_TYPE_F16) y = ggml_fp16_to_fp32(ggml_fp32_to_fp16(y));
+                            if (!std::isfinite(x) || !std::isfinite(y)) { ++bad; continue; }
+                            double d = double(x)-y;
+                            sq += d*d; peak = std::max(peak, std::abs(d));
+                        }
+                        std::fprintf(f, "KV_WRITE_COMPARE layer=%zu kind=%c pos=%d tokens=%d count=%zu bad=%zu rmse=%.9g max_abs=%.9g\n",
+                            il, kind ? 'V' : 'K', n_past, n_tokens, count, bad, std::sqrt(sq/count), peak);
+                    }
+                }
+                std::fclose(f);
+            }
+        }
+    }
+    if (std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) {
+        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(path, "a")) {
                 for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
                     auto * t = ggml_graph_node(gf, i);
                     if (std::strncmp(t->name, "probe_layer_", 12) != 0) continue;
