@@ -1298,26 +1298,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val nativeStart = SystemClock.elapsedRealtime()
                                 journalInference("NATIVE_BEGIN language=${params.languageId} limit=${params.maxAudioTokens}")
                                 val checkpoint = File(prompt.parentFile, "hybrid-${audit.getString("attempt_id")}.codec")
-                                val hybrid = _uiState.value.selectedBackendId == "hybrid"
                                 val nativeTrace = File(prompt.parentFile, "native-${audit.getString("attempt_id")}.stages")
                                 audit.put("native_trace_path", nativeTrace.absolutePath)
                                 saveIclAudit(audit)
                                 android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", nativeTrace.absolutePath, true)
-                                if (hybrid) {
+                                run {
                                     audit.put("codec_checkpoint_path", checkpoint.absolutePath)
                                     audit.put("recovery_text", text)
                                     audit.put("recovery_model_id", variant.id)
                                     audit.put("recovery_tokenizer_sha256", modelSha256(File(modelDir, variant.tokenizerName)).joinToString("") { "%02x".format(it.toInt() and 255) })
                                     saveIclAudit(audit)
                                     android.system.Os.setenv("VOICESTUDIO_CODEC_CHECKPOINT", checkpoint.absolutePath, true)
+                                    audit.put("native_trace_path", checkpoint.absolutePath + ".stages")
+                                    saveIclAudit(audit)
                                     android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", checkpoint.absolutePath + ".stages", true)
                                 }
                                 val outcome = try {
                                     native.synthesizeIcl(text, prompt.absolutePath, params)
                                 } finally {
-                                    if (hybrid) {
-                                        android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
-                                    }
+                                    android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
                                     android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                                 }
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
