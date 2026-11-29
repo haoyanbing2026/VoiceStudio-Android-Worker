@@ -494,6 +494,18 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         }
         ggml_backend_sched_synchronize(impl_->state.sched);
     vs_gpu_stage("code_pred_prefill COMPUTE_SYNC_END_READ_BEGIN");
+        if (predictor_probe) {
+            for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                auto * node = ggml_graph_node(gf, i);
+                const char * name = ggml_get_name(node);
+                if (!name || std::strncmp(name, "pred_", 5) != 0 ||
+                    node->type != GGML_TYPE_F32 || !ggml_is_contiguous(node)) continue;
+                std::vector<float> values(ggml_nelements(node));
+                ggml_backend_tensor_get(node, values.data(), 0, values.size() * sizeof(float));
+                probe_values(name, 1, values.data(), values.size(), -1);
+            }
+        }
+
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
         if (impl_->timing) impl_->timing->t_code_pred_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
