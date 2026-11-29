@@ -49,6 +49,9 @@ typedef struct {
     int32_t decode_frames;
     int64_t decode_samples;
     int64_t decode_graph_compute_ms;
+    int64_t tokenize_ms;
+    int64_t encode_ms;
+    int64_t generate_ms;
 } qwen3_tts_result_t;
 
 typedef struct {
