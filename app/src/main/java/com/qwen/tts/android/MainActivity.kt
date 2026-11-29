@@ -545,6 +545,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .put("captured_at_ms", System.currentTimeMillis())
     }
 
+    fun backupModel(uri: Uri) = transferModelArchive(uri, false)
+    fun restoreModel(uri: Uri) = transferModelArchive(uri, true)
+
+    private fun transferModelArchive(uri: Uri, restore: Boolean) {
+        if (_uiState.value.busy || _uiState.value.downloading) return
+        val variant = selectedVariant()
+        _uiState.update { it.copy(busy = true, status = if (restore) "Restoring models" else "Backing up models", error = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = getApplication<Application>().contentResolver
+                    if (!restore) {
+                        val manifest = org.json.JSONObject()
+                        variant.files.forEach { spec ->
+                            val file = File(modelDir, spec.name)
+                            require(file.length() == spec.sizeBytes)
+                            manifest.put(spec.name, auditGguf(file).getString("sha256"))
+                        }
+                        java.util.zip.ZipOutputStream(resolver.openOutputStream(uri, "wt") ?: error("Cannot open backup")).use { zip ->
+                            zip.setLevel(0)
+                            zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                            zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+                            zip.closeEntry()
+                            variant.files.forEach { spec ->
+                                zip.putNextEntry(java.util.zip.ZipEntry(spec.name))
+                                File(modelDir, spec.name).inputStream().use { it.copyTo(zip, 1024 * 1024) }
+                                zip.closeEntry()
+                            }
+                        }
+                    } else {
+                        modelDir.mkdirs()
+                        val stage = java.nio.file.Files.createTempDirectory(modelDir.toPath(), "restore-").toFile()
+                        try {
+                            val specs = variant.files.associateBy { it.name }
+                            val seen = mutableSetOf<String>()
+                            var manifest: org.json.JSONObject? = null
+                            java.util.zip.ZipInputStream(resolver.openInputStream(uri) ?: error("Cannot open backup")).use { zip ->
+                                while (true) {
+                                    val entry = zip.nextEntry ?: break
+                                    require(!entry.isDirectory && seen.add(entry.name))
+                                    if (entry.name == "manifest.json") {
+                                        val bytes = ByteArray(16385)
+                                        var n = 0
+                                        while (n < bytes.size) {
+                                            val read = zip.read(bytes, n, bytes.size - n)
+                                            if (read < 0) break
+                                            n += read
+                                        }
+                                        require(n <= 16384)
+                                        manifest = org.json.JSONObject(String(bytes, 0, n, Charsets.UTF_8))
+                                    } else {
+                                        val spec = specs[entry.name] ?: error("Unexpected archive entry")
+                                        File(stage, spec.name).outputStream().use { output ->
+                                            val buffer = ByteArray(1024 * 1024)
+                                            var total = 0L
+                                            while (true) {
+                                                val n = zip.read(buffer)
+                                                if (n < 0) break
+                                                total += n
+                                                require(total <= spec.sizeBytes)
+                                                output.write(buffer, 0, n)
+                                            }
+                                            require(total == spec.sizeBytes)
+                                        }
+                                    }
+                                    zip.closeEntry()
+                                }
+                            }
+                            val hashes = manifest ?: error("Missing backup manifest")
+                            variant.files.forEach { spec ->
+                                val file = File(stage, spec.name)
+                                require(file.isFile && file.length() == spec.sizeBytes)
+                                require(auditGguf(file).getString("sha256") == hashes.getString(spec.name)) { "Model checksum mismatch" }
+                            }
+                            // Restore missing models only; never overwrite an existing complete model.
+                            variant.files.forEach { spec ->
+                                val target = File(modelDir, spec.name)
+                                if (target.exists()) {
+                                    require(target.isFile && target.length() == spec.sizeBytes &&
+                                        auditGguf(target).getString("sha256") == hashes.getString(spec.name)) {
+                                        "Existing model differs; restore refused to protect it"
+                                    }
+                                }
+                            }
+                            engine?.close()
+                            engine = null
+                            _uiState.update { it.copy(loaded = false) }
+                            variant.files.forEach { spec ->
+                                val target = File(modelDir, spec.name)
+                                if (!target.exists()) require(File(stage, spec.name).renameTo(target))
+                            }
+                        } finally {
+                            stage.deleteRecursively()
+                        }
+                    }
+                }
+            }
+            _uiState.update { it.copy(busy = false, modelReady = isModelReady(variant),
+                status = if (result.isSuccess) "Model archive operation complete" else "Model archive operation failed",
+                error = result.exceptionOrNull()?.message) }
+        }
+    }
+
     fun exportModelAudit(uri: Uri) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val variant = selectedVariant()
@@ -1772,6 +1875,12 @@ private fun HistoryScreen(viewModel: MainViewModel) {
 @Composable
 private fun SettingsScreen(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsState()
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
+        uri -> if (uri != null) viewModel.backupModel(uri)
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        uri -> if (uri != null) viewModel.restoreModel(uri)
+    }
     val auditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         uri -> if (uri != null) viewModel.exportModelAudit(uri)
     }
@@ -1792,6 +1901,16 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = state.modelReady && !state.busy && !state.downloading,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Export model + voice diagnostics") }
+        OutlinedButton(
+            onClick = { backupLauncher.launch("voicestudio-model-backup.zip") },
+            enabled = state.modelReady && !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Back up models locally") }
+        OutlinedButton(
+            onClick = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            enabled = !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Restore models from backup") }
         RuntimePanel(
             state = state,
             onCpuThreadsChange = viewModel::updateCpuThreads,
