@@ -107,6 +107,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     struct ggml_tensor * latent_2d = ggml_add(ctx0, first_proj_2d, rest_proj_2d);
     ggml_set_name(latent_2d, "latent_2d");
+    if (state.backend_cpu) ggml_set_output(latent_2d);
 
     struct ggml_tensor * latent_t = ggml_transpose(ctx0, latent_2d);
     ggml_set_name(latent_t, "latent_t");
@@ -125,6 +126,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "pre_conv_output");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     struct ggml_tensor * cur_2d = ggml_reshape_2d(ctx0, cur, n_frames, cfg.latent_dim);
     struct ggml_tensor * cur_t = ggml_transpose(ctx0, cur_2d);
@@ -138,6 +140,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "pre_tfm_input");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     struct ggml_tensor * positions = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_frames);
     ggml_set_name(positions, "positions");
@@ -157,6 +160,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "pre_tfm_output");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     cur = ggml_permute(ctx0, cur, 1, 0, 2, 3);
     cur = ggml_cont(ctx0, cur);
@@ -169,6 +173,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "upsample_output");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
     cur = ggml_conv_1d(ctx0, as_f16_conv_weight(ctx0, model.dec0_conv_w), cur, 1, 0, 1);
@@ -177,6 +182,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "dec0_output");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     int upsample_rates[4] = {8, 5, 4, 3};
     for (int i = 0; i < 4; ++i) {
@@ -184,6 +190,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         char name[32];
         snprintf(name, sizeof(name), "dec%d_output", i + 1);
         ggml_set_name(cur, name);
+        if (state.backend_cpu) ggml_set_output(cur);
     }
 
     if (model.dec5_snake_alpha) {
@@ -192,6 +199,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "dec5_output");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
     cur = ggml_conv_1d(ctx0, as_f16_conv_weight(ctx0, model.dec6_conv_w), cur, 1, 0, 1);
@@ -200,6 +208,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     }
 
     ggml_set_name(cur, "dec6_output");
+    if (state.backend_cpu) ggml_set_output(cur);
 
     cur = ggml_tanh(ctx0, cur);
     cur = ggml_reshape_1d(ctx0, cur, cur->ne[0]);
