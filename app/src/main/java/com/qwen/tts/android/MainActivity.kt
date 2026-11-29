@@ -470,7 +470,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val iclAuditFile = android.util.AtomicFile(File(getApplication<Application>().filesDir, "last-icl-audit.json"))
     @Volatile private var lastIclAudit: org.json.JSONObject? = null
+
+    private fun saveIclAudit(report: org.json.JSONObject) {
+        lastIclAudit = report
+        runCatching {
+            val output = iclAuditFile.startWrite()
+            try {
+                output.write(report.toString().toByteArray(Charsets.UTF_8))
+                iclAuditFile.finishWrite(output)
+            } catch (e: Exception) {
+                iclAuditFile.failWrite(output)
+                throw e
+            }
+        }.onFailure { android.util.Log.w("VoiceStudioA2", "Diagnostic persistence failed", it) }
+    }
+
+    private fun readIclAudit(): org.json.JSONObject? =
+        lastIclAudit ?: runCatching {
+            org.json.JSONObject(iclAuditFile.readFully().toString(Charsets.UTF_8))
+        }.getOrNull()
 
     private fun captureIclAudit(prompt: File, wav: File, params: QwenEngine.NativeParams): org.json.JSONObject {
         val data = org.json.JSONObject(prompt.readText())
@@ -524,7 +544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val models = org.json.JSONArray()
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
                     val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
-                    report.put("last_icl_attempt", lastIclAudit ?: org.json.JSONObject.NULL)
+                    report.put("last_icl_attempt", readIclAudit() ?: org.json.JSONObject.NULL)
                     val resolver = getApplication<Application>().contentResolver
                     (resolver.openOutputStream(uri, "wt") ?: error("Cannot open report destination")).use {
                         it.write(report.toString(2).toByteArray(Charsets.UTF_8))
@@ -754,12 +774,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (request.useIcl) {
                             _uiState.update { it.copy(status = "Preparing full ICL prompt") }
                             val prompt = iclPrompt(native, request, variant)
-                            lastIclAudit = runCatching {
+                            val audit = runCatching {
                                 captureIclAudit(prompt, File(request.iclWav!!), params)
                             }.getOrElse {
                                 org.json.JSONObject().put("capture_error", it.message ?: "Unknown diagnostic error")
                             }
-                            native.synthesizeIcl(text, prompt.absolutePath, params)
+                            audit.put("attempt_id", java.util.UUID.randomUUID().toString())
+                            audit.put("status", "running")
+                            audit.put("text_sha256", java.security.MessageDigest.getInstance("SHA-256")
+                                .digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) })
+                            saveIclAudit(audit)
+                            try {
+                                val outcome = native.synthesizeIcl(text, prompt.absolutePath, params)
+                                runCatching {
+                                    audit.put("status", if (outcome.success && outcome.audio != null) "native_success" else "native_failure")
+                                    audit.put("error", outcome.errorMsg ?: org.json.JSONObject.NULL)
+                                    audit.put("sample_rate", outcome.sampleRate)
+                                    audit.put("sample_count", outcome.audio?.size ?: 0)
+                                    audit.put("time_ms", outcome.timeMs)
+                                    audit.put("decode_frames", outcome.decodeFrames)
+                                    audit.put("decode_samples", outcome.decodeSamples)
+                                    audit.put("eos_status", "not_exposed_by_native_api")
+                                    saveIclAudit(audit)
+                                }
+                                outcome
+                            } catch (e: Throwable) {
+                                runCatching {
+                                    audit.put("status", "exception").put("error", e.message ?: "Unknown error")
+                                    saveIclAudit(audit)
+                                }
+                                throw e
+                            }
                         } else {
                             native.synthesize(text = text, speakerEmbeddingPath = selectedVoice?.speakerEmbeddingPath, params = params)
                         }
