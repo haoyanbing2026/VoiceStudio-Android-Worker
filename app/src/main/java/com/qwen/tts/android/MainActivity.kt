@@ -1443,7 +1443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun isModelReady(variant: ModelVariant): Boolean =
         variant.files.all { file ->
             val local = File(if (variant.id == "f16") File(modelRoot, "f16") else modelRoot, file.name)
-            local.isFile && local.length() >= file.sizeBytes
+            local.isFile && local.length() == file.sizeBytes
         }
 
     private fun downloadFiles(variant: ModelVariant) {
@@ -2009,6 +2009,7 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         ModelPanel(
             state = state,
             onDownload = viewModel::downloadModel,
+            onModelChange = viewModel::selectModel,
             onLoad = viewModel::loadModel,
         )
         OutlinedButton(
@@ -2207,6 +2208,7 @@ private fun LanguageDropdown(
 @Composable
 private fun ModelPanel(
     state: QwenTtsUiState,
+    onModelChange: (String) -> Unit,
     onDownload: () -> Unit,
     onLoad: () -> Unit,
 ) {
@@ -2227,6 +2229,17 @@ private fun ModelPanel(
                 AssistChip(onClick = {}, label = { Text(if (state.modelReady) "Ready" else "Missing") })
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                QwenModel.variants.forEach { variant ->
+                    FilterChip(selected = state.selectedModelId == variant.id,
+                        onClick = { onModelChange(variant.id) },
+                        enabled = !state.busy && !state.downloading,
+                        label = { Text(variant.label) })
+                }
+            }
+            if (selectedVariant.id == "f16" && !state.modelReady) {
+                Text("Import the FP16 model ZIP using Restore models from backup below.")
+            }
             if (state.downloading) {
                 LinearProgressIndicator(progress = { state.downloadProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 Text("${formatBytes(state.downloadBytes)} / ${formatBytes(state.downloadTotalBytes)}", style = MaterialTheme.typography.bodySmall)
@@ -2235,12 +2248,12 @@ private fun ModelPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = onDownload,
-                    enabled = !state.busy && !state.modelReady,
+                    enabled = !state.busy && !state.modelReady && selectedVariant.id != "f16",
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (state.modelReady) "Model ready" else "Download model")
+                    Text(if (state.modelReady) "Model ready" else if (selectedVariant.id == "f16") "Import ZIP below" else "Download model")
                 }
                 OutlinedButton(
                     onClick = onLoad,
