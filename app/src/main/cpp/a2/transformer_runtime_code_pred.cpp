@@ -1,3 +1,4 @@
+#include <cstring>
 #include "tts_transformer.h"
 #include "transformer/transformer_state_internal.h"
 #include "transformer/transformer_internal.h"
@@ -14,6 +15,9 @@
 #include <unistd.h>
 namespace {
 void vs_gpu_stage(const char * stage) {
+    // High-frequency tracing is opt-in after first-frame diagnosis.
+    if (!std::getenv("VOICESTUDIO_VERBOSE_TRANSFORMER_TRACE") &&
+        (std::strncmp(stage, "step ", 5) == 0 || std::strncmp(stage, "code_pred", 9) == 0)) return;
     const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
     if (!path) return;
     FILE * f = std::fopen(path, "a");
