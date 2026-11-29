@@ -9,6 +9,8 @@
 #include <vector>
 
 namespace qwen3_tts {
+thread_local int a2_termination = 0;
+
 
 bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                               const float * speaker_embd, int32_t max_len,
@@ -27,6 +29,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                               int32_t n_reference_frames,
                               int32_t n_reference_codebooks,
                               const tts_code_frame_callback_t * frame_callback) {
+    a2_termination = 1;
 #ifdef QWEN3_TTS_TIMING
     using clk = std::chrono::high_resolution_clock;
     tts_timing timing = {};
@@ -358,10 +361,12 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
 
     if (!reached_eos) {
         output.clear();
+        a2_termination = 2;
         error_msg_ = "A2: audio token limit reached without EOS";
         fprintf(stderr, "[A2] termination=TOKEN_LIMIT language_id=%d\n", language_id);
         return false;
     }
+    a2_termination = 3;
     fprintf(stderr, "[A2] termination=EOS language_id=%d frames=%zu\n", language_id, output.size() / cfg.n_codebooks);
     return true;
 }
