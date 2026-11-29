@@ -146,7 +146,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     decoder_stage("GRAPH_COMPUTE_END", n_frames);
     timing.graph_compute_ms = now_ms() - t_compute_start;
 
-    if (state.backend_cpu && std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE") && std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE") && std::getenv("VOICESTUDIO_DECODER_TRACE")) {
         ggml_backend_sched_synchronize(state.sched);
         for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
             auto * t = ggml_graph_node(gf, i);
@@ -157,7 +157,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             if (!f) continue;
             std::fprintf(f, "%lld TENSOR_BEGIN %s type=%d bytes=%zu backend=%s\n",
                 (long long)now_ms(), name, (int)t->type, ggml_nbytes(t),
-                ggml_backend_sched_get_tensor_backend(state.sched,t)==state.backend ? "GPU" : "CPU_OR_OTHER");
+                ggml_backend_sched_get_tensor_backend(state.sched,t)==state.backend && state.backend_cpu ? "GPU" : "CPU_OR_OTHER");
             std::fflush(f); fsync(fileno(f)); std::fclose(f);
             if (!t->buffer || !ggml_is_contiguous(t) ||
                 (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16)) {
