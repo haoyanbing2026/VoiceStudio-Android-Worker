@@ -93,7 +93,7 @@ endfunction()
 
 add_library(text_tokenizer STATIC
     "${QWEN3_TTS_ROOT}/src/text_tokenizer.cpp"
-    "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/tokenizer_unicode.cpp"
     "${QWEN3_TTS_ROOT}/src/tokenizer_unicode_data.cpp"
 )
@@ -102,7 +102,7 @@ qwen3_link_ggml(text_tokenizer)
 target_link_libraries(text_tokenizer PUBLIC Threads::Threads)
 
 add_library(tts_transformer STATIC
-    "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/tts_transformer.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_cache.cpp"
     "${QWEN3_TTS_ROOT}/src/transformer/transformer_debug.cpp"
@@ -131,7 +131,7 @@ add_library(audio_tokenizer_encoder STATIC
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_graph.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/a2/encoder_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/encoder/encoder_runtime.cpp"
-    "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
 )
 target_include_directories(audio_tokenizer_encoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
 qwen3_link_ggml(audio_tokenizer_encoder)
@@ -139,7 +139,7 @@ target_link_libraries(audio_tokenizer_encoder PUBLIC Threads::Threads)
 
 add_library(speech_tokenizer_encoder STATIC
     "${QWEN3_TTS_ROOT}/src/speech_tokenizer_encoder.cpp"
-    "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
 )
 target_include_directories(speech_tokenizer_encoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
 qwen3_link_ggml(speech_tokenizer_encoder)
@@ -151,7 +151,7 @@ add_library(audio_tokenizer_decoder STATIC
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_layers.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_loader.cpp"
     "${QWEN3_TTS_ROOT}/src/decoder/decoder_runtime.cpp"
-    "${QWEN3_TTS_ROOT}/src/gguf_loader.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
 )
 target_include_directories(audio_tokenizer_decoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include")
 option(VOICESTUDIO_A27_MERGED_VQ_PROJECTION "Merge shared residual VQ projections" OFF)
