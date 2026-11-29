@@ -718,7 +718,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         check(native.setBackendPreference(if (probe) QwenEngine.BACKEND_GPU else QwenEngine.BACKEND_CPU))
                         native.setCpuThreads(selectedCpuThreadCount())
-                        native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
+                        try {
+                            native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                        } finally { android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE") }
                     } finally { native.close() }
                 }
             }
