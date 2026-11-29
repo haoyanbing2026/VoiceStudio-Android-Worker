@@ -113,6 +113,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -314,11 +317,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             seedText = p.getString("seedText", base.seedText) ?: base.seedText,
             audioTokensText = p.getString("audioTokensText", base.audioTokensText) ?: base.audioTokensText,
             text = p.getString("text", base.text) ?: base.text,
-            selectedModelId = p.getString("selectedModelId", base.selectedModelId) ?: base.selectedModelId,
-            selectedBackendId = p.getString("selectedBackendId", base.selectedBackendId) ?: base.selectedBackendId,
+            selectedModelId = QwenModel.variantById(p.getString("selectedModelId", base.selectedModelId) ?: base.selectedModelId).id,
+            selectedBackendId = backendOptionById(p.getString("selectedBackendId", base.selectedBackendId) ?: base.selectedBackendId).id,
             selectedVoiceId = p.getString("selectedVoiceId", null),
-            selectedCpuThreads = p.getInt("selectedCpuThreads", base.selectedCpuThreads),
-            selectedLanguageId = p.getInt("selectedLanguageId", base.selectedLanguageId),
+            selectedCpuThreads = p.getInt("selectedCpuThreads", base.selectedCpuThreads).coerceIn(0, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
+            selectedLanguageId = p.getInt("selectedLanguageId", base.selectedLanguageId).takeIf { id -> languageOptions.any { it.id == id } } ?: base.selectedLanguageId,
         )
     }
 
@@ -349,7 +352,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { restoreSession(it) }
         refreshModelState()
         viewModelScope.launch {
-            _uiState.collect { saveSession(it) }
+            _uiState.map { state -> listOf(state.iclWav, state.iclText, state.useIcl, state.samplingProfile, state.temperatureText, state.topKText, state.topPText, state.repetitionText, state.seedText, state.audioTokensText, state.text, state.selectedModelId, state.selectedBackendId, state.selectedVoiceId, state.selectedCpuThreads, state.selectedLanguageId) }
+                .distinctUntilChanged().collect { saveSession(_uiState.value) }
         }
     }
 
