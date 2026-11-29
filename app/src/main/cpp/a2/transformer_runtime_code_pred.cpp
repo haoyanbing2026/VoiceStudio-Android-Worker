@@ -444,6 +444,22 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             error_msg_ = "Failed to allocate code predictor prefill graph";
             return false;
         }
+        if (predictor_probe) {
+            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f = std::fopen(path, "a")) {
+                    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                        auto * node = ggml_graph_node(gf, i);
+                        if (node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_SOFT_MAX &&
+                            node->op != GGML_OP_ADD && node->op != GGML_OP_SCALE) continue;
+                        auto backend = ggml_backend_sched_get_tensor_backend(impl_->state.sched, node);
+                        std::fprintf(f, "PREDICTOR_SCHEDULE frame=%d op=%s backend=%s shape=%lld,%lld,%lld,%lld\n",
+                            trace_frame, ggml_op_name(node->op), backend ? ggml_backend_name(backend) : "unknown",
+                            (long long)node->ne[0], (long long)node->ne[1], (long long)node->ne[2], (long long)node->ne[3]);
+                    }
+                    std::fclose(f);
+                }
+            }
+        }
     vs_gpu_stage("code_pred_prefill ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
