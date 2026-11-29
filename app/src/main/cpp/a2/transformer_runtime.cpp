@@ -76,6 +76,7 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
         error_msg_ = "Failed to allocate graph";
         return false;
     }
+    vs_gpu_stage("prefill_forward ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_prefill_graph_alloc_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -151,6 +152,7 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("prefill_forward UPLOAD_END");
     vs_gpu_stage("prefill_forward COMPUTE_BEGIN");
     if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
         error_msg_ = "Failed to compute graph";
@@ -158,7 +160,7 @@ bool TTSTransformer::forward_prefill(const float * prefill_embd, int32_t n_token
         return false;
     }
     ggml_backend_sched_synchronize(impl_->state.sched);
-    vs_gpu_stage("prefill_forward COMPUTE_SYNC_END");
+    vs_gpu_stage("prefill_forward COMPUTE_SYNC_END_READ_BEGIN");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_prefill_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -298,6 +300,7 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
         error_msg_ = "Failed to allocate graph";
         return false;
     }
+    vs_gpu_stage("step ALLOC_END_UPLOAD_BEGIN");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_talker_graph_alloc_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -361,6 +364,7 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
 #ifdef QWEN3_TTS_TIMING
     t0 = clk::now();
 #endif
+    vs_gpu_stage("step UPLOAD_END");
     vs_gpu_stage("step COMPUTE_BEGIN");
     if (ggml_backend_sched_graph_compute(impl_->state.sched, gf) != GGML_STATUS_SUCCESS) {
         error_msg_ = "Failed to compute graph";
@@ -368,7 +372,7 @@ bool TTSTransformer::forward_step_internal(const float * step_embd,
         return false;
     }
     ggml_backend_sched_synchronize(impl_->state.sched);
-    vs_gpu_stage("step COMPUTE_SYNC_END");
+    vs_gpu_stage("step COMPUTE_SYNC_END_READ_BEGIN");
 #ifdef QWEN3_TTS_TIMING
     t1 = clk::now();
     if (impl_->timing) impl_->timing->t_talker_compute_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
