@@ -736,12 +736,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         check(native.setBackendPreference(if (probe && !cpuProbe) QwenEngine.BACKEND_GPU else QwenEngine.BACKEND_CPU))
                         native.setCpuThreads(selectedCpuThreadCount())
+                        try {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_CPU_OP", cpuOp, true)
                         File(path + ".stages").appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
-                        try {
                             if (probe) {
                                 File(path + ".stages").appendText("\nPROBE_BACKEND ${if (cpuProbe) "CPU" else "VULKAN"}\n")
                                 if (!benchmark) android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
@@ -749,20 +749,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             val decodeStart = SystemClock.elapsedRealtime()
                             val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                            require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
                             if (benchmark) {
                                 val elapsed = SystemClock.elapsedRealtime() - decodeStart
                                 File(path + ".stages").appendText("\nA221_DECODER_BENCHMARK backend=${if (cpuProbe) "CPU" else "VULKAN"} threads=${_uiState.value.decoderThreads} deep=$deepProfile wall_ms=$elapsed samples=${audio.size}\n")
                             }
                             if (probe) {
                                 val tag = if (cpuProbe) "cpu" else "vulkan"
-                                val output = File(path + ".$tag.f32")
+                                val policy = if (benchmark) "bench-$tag-t${_uiState.value.decoderThreads}-${cpuOp.ifEmpty { "AUTO" }}-deep$deepProfile" else tag
+                                val output = File(path + ".$policy.f32")
                                 val tmp = File(output.absolutePath + ".tmp")
                                 val bytes = java.nio.ByteBuffer.allocate(audio.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                                 bytes.asFloatBuffer().put(audio)
                                 tmp.writeBytes(bytes.array())
                                 check(tmp.renameTo(output)) { "Cannot save probe samples" }
-                                val other = File(path + if (cpuProbe) ".vulkan.f32" else ".cpu.f32")
-                                if (other.isFile && other.length() == output.length()) {
+                                val other = File(path + if (benchmark) ".bench-vulkan-t${_uiState.value.decoderThreads}-AUTO-deepfalse.f32" else if (cpuProbe) ".vulkan.f32" else ".cpu.f32")
+                                if (other != output && other.isFile && other.length() == output.length()) {
                                     val ref = java.nio.ByteBuffer.wrap(other.readBytes()).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
                                     var aa = 0.0
                                     var bb = 0.0
@@ -778,7 +780,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         peak = maxOf(peak, kotlin.math.abs(d))
                                     }
                                     val cosine = if (aa > 0 && bb > 0) ab / kotlin.math.sqrt(aa*bb) else 0.0
-                                    File(path + ".stages").appendText("\nPROBE_COMPARE samples=${audio.size} cosine=$cosine rmse=${kotlin.math.sqrt(dd/audio.size)} max_abs=$peak\n")
+                                    File(path + ".stages").appendText("\nPROBE_COMPARE candidate=$policy reference=${other.name} samples=${audio.size} cosine=$cosine rmse=${kotlin.math.sqrt(dd/audio.size)} max_abs=$peak\n")
+                                } else if (benchmark && other != output) {
+                                    File(path + ".stages").appendText("\nA221_COMPARE_UNAVAILABLE candidate=$policy reference=${other.name} reason=missing_or_length_mismatch\n")
                                 }
                             }
                             audio
