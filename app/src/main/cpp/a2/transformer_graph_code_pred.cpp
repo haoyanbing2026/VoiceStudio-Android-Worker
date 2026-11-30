@@ -12,16 +12,31 @@ namespace qwen3_tts {
 // Q/K/V layout: [head_dim, sequence, heads].
 static ggml_tensor * predictor_standard_attention(ggml_context * ctx,
     ggml_tensor * q, ggml_tensor * k, ggml_tensor * v,
-    ggml_tensor * mask, float scale) {
-    k = ggml_cast(ctx, k, GGML_TYPE_F32);
-    v = ggml_cast(ctx, v, GGML_TYPE_F32);
+    ggml_tensor * mask, float scale, ggml_cgraph * graph = nullptr) {
+    auto inspect = [&](const char * name, ggml_tensor * t) {
+        if (!graph || !std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE")) return;
+        auto * copy = ggml_dup(ctx, ggml_cont(ctx, t));
+        ggml_set_name(copy, name);
+        ggml_set_output(copy);
+        ggml_build_forward_expand(graph, copy);
+    };
+    k = ggml_cont(ctx, k->type == GGML_TYPE_F32 ? k : ggml_cast(ctx, k, GGML_TYPE_F32));
+    v = ggml_cont(ctx, v->type == GGML_TYPE_F32 ? v : ggml_cast(ctx, v, GGML_TYPE_F32));
     q = ggml_cont(ctx, q);
+    inspect("pred_q", q);
+    inspect("pred_k", k);
+    inspect("pred_v", v);
     auto * scores = ggml_mul_mat(ctx, k, q);
+    inspect("pred_qk", scores);
     scores = ggml_scale(ctx, scores, scale);
     if (mask) {
-        scores = ggml_add(ctx, scores, ggml_cast(ctx, mask, GGML_TYPE_F32));
+        mask = ggml_cont(ctx, mask->type == GGML_TYPE_F32 ? mask : ggml_cast(ctx, mask, GGML_TYPE_F32));
+        inspect("pred_mask", mask);
+        scores = ggml_add(ctx, scores, mask);
     }
+    inspect("pred_masked_scores", scores);
     auto * weights = ggml_soft_max(ctx, scores);
+    inspect("pred_softmax", weights);
     auto * vt = ggml_cont(ctx, ggml_transpose(ctx, v));
     auto * result = ggml_mul_mat(ctx, vt, weights);
     return ggml_cont(ctx, ggml_permute(ctx, result, 0, 2, 1, 3));
@@ -295,7 +310,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
 
         struct ggml_tensor * Q = ggml_permute(ctx0, Qcur, 0, 2, 1, 3);
 
-        struct ggml_tensor * KQV_fa = predictor_standard_attention(ctx0, Q, Kcache, Vcache, ggml_view_2d(ctx0, inp_mask, n_tokens, n_tokens, inp_mask->nb[1], 0), KQscale);
+        struct ggml_tensor * KQV_fa = predictor_standard_attention(ctx0, Q, Kcache, Vcache, ggml_view_2d(ctx0, inp_mask, n_tokens, n_tokens, inp_mask->nb[1], 0), KQscale, il == 0 ? gf : nullptr);
         char probe_name[64];
         std::snprintf(probe_name, sizeof(probe_name), "pred_attention_%02d", il);
         probe(probe_name, KQV_fa);
