@@ -684,6 +684,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun benchmarkDecoderCpuTranspose() = runCodecRecovery(true, false, true, false, "CONV_TRANSPOSE_1D")
     fun benchmarkDecoderVulkan() = runCodecRecovery(true, false, true)
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
+    fun benchmarkDecoderSkipCopy() = runCodecRecovery(true, false, true, false, "", true)
 
     private fun decoderEnvironmentSnapshot(): String {
         val app = getApplication<Application>()
@@ -705,7 +706,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
-                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "") {
+                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val audit = readIclAudit() ?: run {
             _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
@@ -759,6 +760,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_CPU_OP", cpuOp, true)
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY", if (skipCopy) "1" else "0", true)
                         File(path + ".stages").appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
                             if (probe) {
@@ -777,7 +779,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             if (probe) {
                                 val tag = if (cpuProbe) "cpu" else "vulkan"
-                                val policy = if (benchmark) "bench-$tag-t${_uiState.value.decoderThreads}-${cpuOp.ifEmpty { "AUTO" }}-deep$deepProfile" else tag
+                                val policy = if (benchmark) "bench-$tag-t${_uiState.value.decoderThreads}-${cpuOp.ifEmpty { "AUTO" }}-deep$deepProfile${if (skipCopy) "-skipcopy" else ""}" else tag
                                 val output = File(path + ".$policy.f32")
                                 val tmp = File(output.absolutePath + ".tmp")
                                 val bytes = java.nio.ByteBuffer.allocate(audio.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -811,6 +813,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_PROFILE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_CPU_OP")
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_THREADS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                         }
@@ -2651,6 +2654,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU IM2COL") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderCpuTranspose,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU CONV_TRANSPOSE_1D") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderSkipCopy,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental skip latent copy") }
         OutlinedButton(onClick = viewModel::profileDecoderVulkan,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Profile Decoder Vulkan (deep)") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecCpu,
