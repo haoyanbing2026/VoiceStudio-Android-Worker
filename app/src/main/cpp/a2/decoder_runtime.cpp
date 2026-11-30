@@ -205,6 +205,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
         if (*path) {
             unsigned counts[GGML_OP_COUNT][3] = {};
+            unsigned cpu_supported_primary[GGML_OP_COUNT] = {};
+            unsigned cpu_unsupported_primary[GGML_OP_COUNT] = {};
             unsigned long long bytes[GGML_OP_COUNT][3] = {};
             unsigned long long cross_edges = 0, cross_bytes = 0;
             for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
@@ -216,6 +218,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 if (op >= 0 && op < GGML_OP_COUNT) {
                     ++counts[op][kind];
                     bytes[op][kind] += ggml_nbytes(t);
+                    if (kind == 0 && state.backend_cpu && backend == state.backend_cpu) {
+                        if (ggml_backend_supports_op(state.backend, t)) ++cpu_supported_primary[op];
+                        else ++cpu_unsupported_primary[op];
+                    }
                 }
                 for (int j = 0; j < GGML_MAX_SRC; ++j) {
                     auto * src = t->src[j];
@@ -235,6 +241,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     std::fprintf(f, "A221_DECODER_OP %s cpu=%u noncpu=%u unknown=%u cpu_output_bytes=%llu noncpu_output_bytes=%llu unknown_output_bytes=%llu\n",
                         ggml_op_name((ggml_op)op), counts[op][0], counts[op][1], counts[op][2],
                         bytes[op][0], bytes[op][1], bytes[op][2]);
+                    if (cpu_supported_primary[op] || cpu_unsupported_primary[op])
+                        std::fprintf(f, "A221_DECODER_FALLBACK %s primary_supported=%u primary_unsupported=%u\n",
+                            ggml_op_name((ggml_op)op), cpu_supported_primary[op], cpu_unsupported_primary[op]);
                 }
                 std::fclose(f);
             }
