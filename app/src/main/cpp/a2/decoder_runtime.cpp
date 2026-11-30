@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 
 namespace qwen3_tts {
@@ -296,7 +297,41 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
 
     const int64_t t_compute_start = now_ms();
     decoder_stage("GRAPH_COMPUTE_BEGIN", n_frames);
-    if (ggml_backend_sched_graph_compute(state.sched, gf) != GGML_STATUS_SUCCESS) {
+    // Optional boundary profiling. Scheduler callbacks synchronize split graphs;
+    // these intervals are diagnostic wall times, not isolated kernel timings.
+    struct A221Profile {
+        int64_t start;
+        int64_t previous;
+        const char * path;
+    } profile{now_ms(), now_ms(), std::getenv("VOICESTUDIO_DECODER_TRACE")};
+    const char * profile_flag = std::getenv("VOICESTUDIO_DECODER_PROFILE");
+    const bool profiling = profile_flag && profile_flag[0] == '1' &&
+        profile_flag[1] == '\0' && profile.path && *profile.path;
+    if (profiling) {
+        ggml_backend_sched_set_eval_callback(state.sched,
+            [](ggml_tensor * t, bool ask, void * data) -> bool {
+                const char * boundaries[] = {"vq_output", "pre_conv_output",
+                    "pre_tfm_output", "upsample_output", "dec0_output",
+                    "dec1_output", "dec2_output", "dec3_output", "dec4_output",
+                    "dec5_output", "dec6_output", "audio"};
+                bool match = false;
+                for (const char * name : boundaries)
+                    if (std::strcmp(t->name, name) == 0) { match = true; break; }
+                if (ask) return match;
+                auto & p = *static_cast<A221Profile *>(data);
+                const int64_t now = now_ms();
+                if (FILE * f = std::fopen(p.path, "a")) {
+                    std::fprintf(f, "A221_DECODER_BOUNDARY %s interval_ms=%lld cumulative_ms=%lld\n",
+                        t->name, (long long)(now - p.previous), (long long)(now - p.start));
+                    std::fclose(f);
+                }
+                p.previous = now_ms();
+                return true;
+            }, &profile);
+    }
+    const auto compute_status = ggml_backend_sched_graph_compute(state.sched, gf);
+    if (profiling) ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
+    if (compute_status != GGML_STATUS_SUCCESS) {
         error_msg = "Failed to compute graph";
         ggml_backend_sched_reset(state.sched);
         return false;
