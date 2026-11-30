@@ -297,9 +297,15 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
                                    head_dim, mrope_sections, GGML_ROPE_TYPE_MROPE, 0,
                                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         } else {
-            Qcur = predictor_neox(ctx0, Qcur, rope_cos, rope_sin);
-
-            Kcur = predictor_neox(ctx0, Kcur, rope_cos, rope_sin);
+            if (ggml_backend_is_cpu(impl->state.backend)) {
+                Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr, head_dim, GGML_ROPE_TYPE_NEOX, 0,
+                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr, head_dim, GGML_ROPE_TYPE_NEOX, 0,
+                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            } else {
+                Qcur = predictor_neox(ctx0, Qcur, rope_cos, rope_sin);
+                Kcur = predictor_neox(ctx0, Kcur, rope_cos, rope_sin);
+            }
         }
 
         struct ggml_tensor * k_cache = impl->state.code_pred_cache.k_cache[il];
@@ -475,9 +481,15 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
                                    head_dim, mrope_sections, GGML_ROPE_TYPE_MROPE, 0,
                                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         } else {
-            Qcur = predictor_neox(ctx0, Qcur, rope_cos, rope_sin);
-
-            Kcur = predictor_neox(ctx0, Kcur, rope_cos, rope_sin);
+            if (ggml_backend_is_cpu(impl->state.backend)) {
+                Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr, head_dim, GGML_ROPE_TYPE_NEOX, 0,
+                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr, head_dim, GGML_ROPE_TYPE_NEOX, 0,
+                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            } else {
+                Qcur = predictor_neox(ctx0, Qcur, rope_cos, rope_sin);
+                Kcur = predictor_neox(ctx0, Kcur, rope_cos, rope_sin);
+            }
         }
 
         struct ggml_tensor * k_cache = impl->state.code_pred_cache.k_cache[il];
