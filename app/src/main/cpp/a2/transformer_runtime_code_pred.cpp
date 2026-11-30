@@ -53,6 +53,7 @@ struct PredictorPerf {
     }
 };
 thread_local PredictorPerf predictor_perf;
+thread_local unsigned fusion_counts[3][2]{};
 void vs_gpu_stage(const char * stage) {
     if (std::strncmp(stage, "code_pred", 9) == 0) {
         const char * p = std::strchr(stage, ' ');
@@ -82,7 +83,8 @@ void vs_gpu_stage(const char * stage) {
 }
 
 namespace qwen3_tts {
-void a219_predictor_perf_reset() { predictor_perf = {}; }
+void a220_fusion_graph_count(int kind, bool fused) { ++fusion_counts[kind][fused ? 1 : 0]; }
+void a219_predictor_perf_reset() { predictor_perf = {}; for (auto & c : fusion_counts) { c[0] = c[1] = 0; } }
 void a219_predictor_perf_flush() {
     const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
     if (!path) return;
@@ -90,6 +92,8 @@ void a219_predictor_perf_flush() {
         std::fprintf(f, "A219_PREDICTOR_PERF build_ms=%.3f alloc_ms=%.3f upload_ms=%.3f compute_sync_ms=%.3f build_count=%u alloc_count=%u upload_count=%u compute_count=%u incomplete_stage=%d\n",
             predictor_perf.ms[0], predictor_perf.ms[1], predictor_perf.ms[2], predictor_perf.ms[3],
             predictor_perf.count[0], predictor_perf.count[1], predictor_perf.count[2], predictor_perf.count[3], predictor_perf.active);
+        std::fprintf(f, "A220_FUSION_GRAPH qkv_fused=%u qkv_original=%u ffn_fused=%u ffn_original=%u softmax_fused=%u softmax_original=%u\n",
+            fusion_counts[0][1], fusion_counts[0][0], fusion_counts[1][1], fusion_counts[1][0], fusion_counts[2][1], fusion_counts[2][0]);
         std::fclose(f);
     }
 }
