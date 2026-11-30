@@ -1,3 +1,4 @@
+#include "gguf_loader.h"
 #include "tts_transformer.h"
 #include "transformer/transformer_state_internal.h"
 #include "transformer/transformer_internal.h"
@@ -76,6 +77,16 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         return true;
     }
 
+    // Restore the configured baseline on every exit, including early errors.
+    struct A221ThreadRestore {
+        ggml_backend_t backend = nullptr;
+        ggml_backend_set_n_threads_t setter = nullptr;
+        int baseline = 0;
+        ~A221ThreadRestore() {
+            if (backend && setter) setter(backend, baseline);
+        }
+    } thread_restore;
+
     // A2.21: opt-in generation-local CPU thread override.
     if (const char * value = std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
         char * end = nullptr;
@@ -91,6 +102,9 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                     ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : nullptr;
                 status = "UNSUPPORTED";
                 if (setter) {
+                    thread_restore.backend = cpu;
+                    thread_restore.setter = setter;
+                    thread_restore.baseline = get_cpu_thread_count();
                     setter(cpu, (int)threads);
                     status = "SET";
                 }
