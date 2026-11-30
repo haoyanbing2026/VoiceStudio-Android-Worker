@@ -193,7 +193,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
     ggml_set_name(inp_pos, "inp_pos");
     ggml_set_input(inp_pos);
 
-    struct ggml_tensor * inp_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_kv_ctx, n_tokens);
+    struct ggml_tensor * inp_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_kv_ctx, n_tokens);
     ggml_set_name(inp_mask, "inp_mask");
     ggml_set_input(inp_mask);
 
@@ -295,7 +295,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
 
         struct ggml_tensor * Q = ggml_permute(ctx0, Qcur, 0, 2, 1, 3);
 
-        struct ggml_tensor * KQV_fa = predictor_standard_attention(ctx0, Q, Kfull, Vfull, inp_mask, KQscale);
+        struct ggml_tensor * KQV_fa = predictor_standard_attention(ctx0, Q, Kcache, Vcache, ggml_view_2d(ctx0, inp_mask, n_tokens, n_tokens, inp_mask->nb[1], 0), KQscale);
         char probe_name[64];
         std::snprintf(probe_name, sizeof(probe_name), "pred_attention_%02d", il);
         probe(probe_name, KQV_fa);
@@ -382,7 +382,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         ggml_set_input(inp_mrope_pos);
     }
 
-    struct ggml_tensor * inp_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_kv_ctx, n_tokens);
+    struct ggml_tensor * inp_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_kv_ctx, n_tokens);
     ggml_set_name(inp_mask, "inp_mask");
     ggml_set_input(inp_mask);
 
