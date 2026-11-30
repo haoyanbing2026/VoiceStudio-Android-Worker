@@ -498,8 +498,9 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 ggml_backend_sched_reset(impl_->state.sched);
                 return false;
             }
-            ggml_backend_tensor_set(inp_mask, impl_->state.code_pred_prefill_mask.data(), 0,
-                                    impl_->state.code_pred_prefill_mask.size() * sizeof(ggml_fp16_t));
+            std::vector<float> mask32;
+            for (auto x : impl_->state.code_pred_prefill_mask) mask32.push_back(ggml_fp16_to_fp32(x));
+            ggml_backend_tensor_set(inp_mask, mask32.data(), 0, mask32.size() * sizeof(float));
         }
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
@@ -687,7 +688,9 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         if (inp_mask) {
             const size_t n_ctx = (size_t) impl_->state.code_pred_cache.n_ctx;
             const ggml_fp16_t * mask = impl_->state.code_pred_step_masks.data() + (size_t) step * n_ctx;
-            ggml_backend_tensor_set(inp_mask, mask, 0, n_ctx * sizeof(ggml_fp16_t));
+            std::vector<float> mask32(n_ctx);
+            for (int i = 0; i < n_ctx; ++i) mask32[i] = ggml_fp16_to_fp32(mask[i]);
+            ggml_backend_tensor_set(inp_mask, mask32.data(), 0, mask32.size() * sizeof(float));
         }
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
