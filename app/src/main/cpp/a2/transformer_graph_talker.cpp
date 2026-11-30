@@ -1,4 +1,5 @@
 #include "tts_transformer.h"
+#include "ggml-cpu.h"
 #include "transformer/transformer_state_internal.h"
 #include "transformer/transformer_internal.h"
 
@@ -8,6 +9,15 @@
 #include <cstdio>
 
 namespace qwen3_tts {
+
+static ggml_tensor * talker_head_norm(ggml_context * ctx, ggml_tensor * x, float eps, bool cpu) {
+    if (cpu) return ggml_rms_norm(ctx, x, eps);
+    auto * rows = ggml_reshape_2d(ctx, ggml_cont(ctx, x), x->ne[0], x->ne[1] * x->ne[2]);
+    auto * ms = ggml_mean(ctx, ggml_sqr(ctx, rows));
+    auto * denom = ggml_sqrt(ctx, ggml_scale_bias(ctx, ms, 1.0f, eps));
+    auto * normalized = ggml_div(ctx, rows, ggml_repeat(ctx, denom, rows));
+    return ggml_reshape_3d(ctx, normalized, x->ne[0], x->ne[1], x->ne[2]);
+}
 
 struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTSTransformer & self, int32_t n_tokens, int32_t n_past) {
     auto & impl = self.impl_;
@@ -69,13 +79,13 @@ struct ggml_cgraph * transformer_internal::ops::build_prefill_forward_graph(TTST
         Vcur = ggml_reshape_3d(ctx0, Vcur, head_dim, n_kv_head, n_tokens);
 
         if (layer.attn_q_norm) {
-            Qcur = ggml_rms_norm(ctx0, Qcur, eps);
-            Qcur = ggml_mul(ctx0, Qcur, layer.attn_q_norm);
+            Qcur = talker_head_norm(ctx0, Qcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Qcur = ggml_mul(ctx0, Qcur, ggml_repeat(ctx0, layer.attn_q_norm, Qcur));
         }
 
         if (layer.attn_k_norm) {
-            Kcur = ggml_rms_norm(ctx0, Kcur, eps);
-            Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
+            Kcur = talker_head_norm(ctx0, Kcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Kcur = ggml_mul(ctx0, Kcur, ggml_repeat(ctx0, layer.attn_k_norm, Kcur));
         }
 
         auto probe_tensor = [&](const char * stage, ggml_tensor * value) {
@@ -283,13 +293,13 @@ struct ggml_cgraph * transformer_internal::ops::build_step_graph(TTSTransformer 
         Vcur = ggml_reshape_3d(ctx0, Vcur, head_dim, n_kv_head, n_tokens);
 
         if (layer.attn_q_norm) {
-            Qcur = ggml_rms_norm(ctx0, Qcur, eps);
-            Qcur = ggml_mul(ctx0, Qcur, layer.attn_q_norm);
+            Qcur = talker_head_norm(ctx0, Qcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Qcur = ggml_mul(ctx0, Qcur, ggml_repeat(ctx0, layer.attn_q_norm, Qcur));
         }
 
         if (layer.attn_k_norm) {
-            Kcur = ggml_rms_norm(ctx0, Kcur, eps);
-            Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
+            Kcur = talker_head_norm(ctx0, Kcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Kcur = ggml_mul(ctx0, Kcur, ggml_repeat(ctx0, layer.attn_k_norm, Kcur));
         }
 
         if (cfg.use_mrope) {
