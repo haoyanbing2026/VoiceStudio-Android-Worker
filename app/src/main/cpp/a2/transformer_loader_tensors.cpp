@@ -4,6 +4,7 @@
 #include "transformer/transformer_internal.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <cmath>
@@ -17,7 +18,7 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
     const int64_t n_tensors = gguf_get_n_tensors(ctx);
     const auto & cfg = impl->model.config;
 
-    const size_t ctx_size = n_tensors * ggml_tensor_overhead();
+    const size_t ctx_size = (n_tensors + cfg.code_pred_layers) * ggml_tensor_overhead();
     struct ggml_init_params params = {
         /*.mem_size   =*/ ctx_size,
         /*.mem_buffer =*/ nullptr,
@@ -34,6 +35,31 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
     impl->model.code_pred_layers.resize(cfg.code_pred_layers);
     impl->model.code_pred_embd.resize(cfg.n_codebooks - 1);
     impl->model.code_pred_head.resize(cfg.n_codebooks - 1);
+
+    // Optional shared QKV storage. Default off until Vulkan validation.
+    const char * fuse_env = std::getenv("VOICESTUDIO_PREDICTOR_FUSED_QKV");
+    const bool fuse_qkv = fuse_env && std::strcmp(fuse_env, "1") == 0 && !impl->skip_ggml_code_pred_layers;
+    std::vector<ggml_tensor *> packed_qkv(cfg.code_pred_layers, nullptr);
+    const int64_t q_rows = cfg.code_pred_n_attention_heads * cfg.code_pred_head_dim;
+    const int64_t kv_rows = cfg.code_pred_n_key_value_heads * cfg.code_pred_head_dim;
+    if (fuse_qkv) {
+        for (int il = 0; il < cfg.code_pred_layers; ++il) {
+            bool compatible = true;
+            for (const char * suffix : {"attn_q.weight", "attn_k.weight", "attn_v.weight"}) {
+                char key[128];
+                std::snprintf(key, sizeof(key), "code_pred.blk.%d.%s", il, suffix);
+                const int64_t idx = gguf_find_tensor(ctx, key);
+                if (idx < 0) { compatible = false; break; }
+                const auto t = gguf_get_tensor_type(ctx, idx);
+                if (t != GGML_TYPE_F16 && t != GGML_TYPE_F32) { compatible = false; break; }
+            }
+            if (compatible) {
+                packed_qkv[il] = ggml_new_tensor_2d(impl->model.ctx, GGML_TYPE_F32,
+                    cfg.code_pred_hidden_size, q_rows + 2 * kv_rows);
+                ggml_set_name(packed_qkv[il], "predictor_packed_qkv");
+            }
+        }
+    }
 
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(ctx, i);
@@ -221,7 +247,23 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
         if (type == GGML_TYPE_F16 && strncmp(name, "code_pred.", 10) == 0) {
             type = GGML_TYPE_F32;
         }
-        struct ggml_tensor * tensor = ggml_new_tensor(impl->model.ctx, type, n_dims, ne);
+        struct ggml_tensor * tensor = nullptr;
+        int packed_layer = -1;
+        if (fuse_qkv && type == GGML_TYPE_F32 &&
+            sscanf(name, "code_pred.blk.%d.", &packed_layer) == 1 &&
+            packed_layer >= 0 && packed_layer < cfg.code_pred_layers &&
+            packed_qkv[packed_layer]) {
+            auto * packed = packed_qkv[packed_layer];
+            int64_t row_offset = -1;
+            if (strstr(name, "attn_q.weight")) row_offset = 0;
+            else if (strstr(name, "attn_k.weight")) row_offset = q_rows;
+            else if (strstr(name, "attn_v.weight")) row_offset = q_rows + kv_rows;
+            if (row_offset >= 0) {
+                tensor = ggml_view_2d(impl->model.ctx, packed, ne[0], ne[1],
+                    packed->nb[1], row_offset * packed->nb[1]);
+            }
+        }
+        if (!tensor) tensor = ggml_new_tensor(impl->model.ctx, type, n_dims, ne);
         if (!tensor) {
             error_msg = "Failed to create tensor: " + std::string(name);
             return false;
