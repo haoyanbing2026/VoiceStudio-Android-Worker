@@ -356,7 +356,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .apply()
     }
 
+    private val decoderTestPrefs = application.getSharedPreferences("voicestudio_decoder_test", android.content.Context.MODE_PRIVATE)
+
+    private fun saveDecoderTestState() {
+        val state = _uiState.value
+        decoderTestPrefs.edit().putString("state", state.decoderTestState)
+            .putString("name", state.decoderTestName).putString("stage", state.decoderTestStage)
+            .putLong("elapsed_ms", state.decoderTestElapsedMillis).putString("message", state.decoderTestMessage).commit()
+    }
+
     init {
+        val previousTest = decoderTestPrefs.getString("state", "IDLE") ?: "IDLE"
+        _uiState.update { it.copy(decoderTestState = if (previousTest == "RUNNING") "INTERRUPTED" else previousTest,
+            decoderTestName = decoderTestPrefs.getString("name", "") ?: "",
+            decoderTestStage = decoderTestPrefs.getString("stage", "") ?: "",
+            decoderTestElapsedMillis = decoderTestPrefs.getLong("elapsed_ms", 0),
+            decoderTestMessage = if (previousTest == "RUNNING") "Previous test ended without a terminal result" else decoderTestPrefs.getString("message", "") ?: "") }
+        if (previousTest == "RUNNING") saveDecoderTestState()
         val threads = preferredCpuThreadCount()
         _uiState.update { it.copy(selectedCpuThreads = threads, cpuThreads = threads) }
         _uiState.update { restoreSession(it) }
@@ -716,12 +732,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val testName = if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
         _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "") }
+        val testId = java.util.UUID.randomUUID().toString()
+        val testDir = File(getApplication<Application>().filesDir, "decoder-tests")
+        testDir.mkdirs()
+        val stageFile = File(testDir, "$testId.stages")
+        decoderTestPrefs.edit().putString("id", testId).putLong("started_at", System.currentTimeMillis()).commit()
+        saveDecoderTestState()
         val audit = readIclAudit() ?: run {
             _uiState.update { it.copy(decoderTestState = "FAILED", decoderTestMessage = "No previous task audit found", status = "Recovery unavailable", error = "No previous task audit found") }
+            saveDecoderTestState()
             return
         }
         if (!probe && audit.optString("application_status") == "saved") {
             _uiState.update { it.copy(decoderTestState = "FAILED", decoderTestMessage = "Audio already saved; use Vulkan probe for testing", status = "Audio already saved; use Vulkan probe for testing") }
+            saveDecoderTestState()
             return
         }
         val path = audit.optString("codec_checkpoint_path")
@@ -731,6 +755,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!checkpoint.isFile || text.isBlank() || audit.optString("recovery_model_id") != variant.id ||
             checkpoint.name != "hybrid-${audit.optString("attempt_id")}.codec") {
             _uiState.update { it.copy(decoderTestState = "FAILED", decoderTestMessage = "No matching interrupted codec checkpoint", error = "No matching interrupted codec checkpoint") }
+            saveDecoderTestState()
             return
         }
         stopAudio()
@@ -739,7 +764,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(busy = true, loaded = false, status = if (cpuProbe) "Testing CPU reference decoder" else if (probe) "Testing Vulkan decoder" else "Recovering audio on CPU", error = null) }
         viewModelScope.launch {
             val started = SystemClock.elapsedRealtime()
-            val stageFile = File(path + ".stages")
+            stageFile.appendText("TEST_BEGIN id=$testId checkpoint=${checkpoint.name}\n")
             val initialLength = stageFile.length()
             val ticker = launch {
                 while (true) {
@@ -771,10 +796,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY", if (skipCopy) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_MARK_WEIGHTS", if (markWeights) "1" else "0", true)
                         stageFile.appendText("\nA222_DECODER_POLICY mark_weights=$markWeights\n")
-                        File(path + ".stages").appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
-                        android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
+                        stageFile.appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", stageFile.absolutePath, true)
                             if (probe) {
-                                File(path + ".stages").appendText("\nPROBE_BACKEND ${if (cpuProbe) "CPU" else "VULKAN"}\n")
+                                stageFile.appendText("\nPROBE_BACKEND ${if (cpuProbe) "CPU" else "VULKAN"}\n")
                                 if (!benchmark) android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
                                 else android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
                             }
@@ -791,7 +816,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (benchmark) {
                                 val elapsed = SystemClock.elapsedRealtime() - decodeStart
                                 stageFile.appendText("\nA221_ENV_END ${decoderEnvironmentSnapshot()}\n")
-                                File(path + ".stages").appendText("\nA221_DECODER_BENCHMARK backend=${if (cpuProbe) "CPU" else "VULKAN"} threads=${_uiState.value.decoderThreads} deep=$deepProfile wall_ms=$elapsed samples=${audio.size}\n")
+                                stageFile.appendText("\nA221_DECODER_BENCHMARK backend=${if (cpuProbe) "CPU" else "VULKAN"} threads=${_uiState.value.decoderThreads} deep=$deepProfile wall_ms=$elapsed samples=${audio.size}\n")
                             }
                             if (probe) {
                                 val tag = if (cpuProbe) "cpu" else "vulkan"
@@ -820,7 +845,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                     val cosine = if (aa > 0 && bb > 0) ab / kotlin.math.sqrt(aa*bb) else 0.0
                                     val rmse = kotlin.math.sqrt(dd/audio.size)
-                                    File(path + ".stages").appendText("\nPROBE_COMPARE candidate=$policy reference=${other.name} samples=${audio.size} cosine=$cosine rmse=$rmse max_abs=$peak\n")
+                                    stageFile.appendText("\nPROBE_COMPARE candidate=$policy reference=${other.name} samples=${audio.size} cosine=$cosine rmse=$rmse max_abs=$peak\n")
                                     if (markWeights) {
                                         val relativeRmse = if (bb > 0) kotlin.math.sqrt(dd / bb) else Double.POSITIVE_INFINITY
                                         val passed = cosine.isFinite() && relativeRmse.isFinite() && cosine >= 0.995 && relativeRmse <= 0.10 && peak <= 0.10
@@ -828,7 +853,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         check(passed) { "Experimental waveform differs from baseline; samples retained for diagnosis" }
                                     }
                                 } else if (benchmark && other != output) {
-                                    File(path + ".stages").appendText("\nA221_COMPARE_UNAVAILABLE candidate=$policy reference=${other.name} reason=missing_or_length_mismatch\n")
+                                    stageFile.appendText("\nA221_COMPARE_UNAVAILABLE candidate=$policy reference=${other.name} reason=missing_or_length_mismatch\n")
                                     if (markWeights) {
                                         stageFile.appendText("\nA222_WAVE_GATE status=UNVERIFIED reason=missing_or_length_mismatch\n")
                                         error("Experimental waveform unverified: matching baseline required")
@@ -849,9 +874,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             ticker.cancel()
+            stageFile.appendText("\nTEST_NATIVE_RESULT success=${result.isSuccess} elapsed_ms=${SystemClock.elapsedRealtime() - started} error=${result.exceptionOrNull()?.message ?: ""}\n")
             result.fold(onSuccess = { audio ->
                 if (probe) {
                     _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "${audio.size} samples; ${if (markWeights) "waveform gate PASS" else "checkpoint retained"}", status = "${if (cpuProbe) "CPU reference" else "Vulkan"} probe succeeded: ${audio.size} samples; checkpoint retained") }
+                    saveDecoderTestState()
                     return@fold
                 }
                 lastIclAudit = audit
@@ -860,9 +887,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
                 persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit).join()
                 _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "Recovered ${audio.size} samples") }
+                saveDecoderTestState()
                 playAudio()
             }, onFailure = { e ->
                 _uiState.update { it.copy(busy = false, decoderTestState = if (e is kotlinx.coroutines.CancellationException) "INTERRUPTED" else "FAILED", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = e.message ?: e.javaClass.simpleName, status = "Recovery failed", error = e.message) }
+                saveDecoderTestState()
             })
         }
     }
@@ -1077,6 +1106,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
                     val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
                     report.put("last_icl_attempt", readIclAudit() ?: org.json.JSONObject.NULL)
+                    val testId = decoderTestPrefs.getString("id", "") ?: ""
+                    if (testId.isNotBlank()) {
+                        val test = org.json.JSONObject()
+                        decoderTestPrefs.all.forEach { (key, value) -> test.put(key, value) }
+                        val trace = File(getApplication<Application>().filesDir, "decoder-tests/$testId.stages")
+                        test.put("trace", if (trace.isFile) trace.readText() else "")
+                        report.put("latest_decoder_test", test)
+                    }
                     report.put("predictor_fusions_requested_current", org.json.JSONArray(_uiState.value.predictorFusions.toList()))
                     readIclAudit()?.optString("codec_checkpoint_path")?.takeIf { it.isNotBlank() }?.let { path ->
                         report.put("codec_checkpoint_bytes", File(path).length())
