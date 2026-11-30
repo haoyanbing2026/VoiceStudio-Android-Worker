@@ -260,6 +260,7 @@ data class QwenTtsUiState(
     val maxAudioTokens: Int = 512,
     val cpuThreads: Int = 0,
     val selectedCpuThreads: Int = 0,
+    val predictorFusions: Set<String> = emptySet(),
     val selectedLanguageId: Int = 2050,
     val tokenizeMillis: Long = 0,
     val encodeMillis: Long = 0,
@@ -997,6 +998,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
                     val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
                     report.put("last_icl_attempt", readIclAudit() ?: org.json.JSONObject.NULL)
+                    report.put("predictor_fusions_requested_current", org.json.JSONArray(_uiState.value.predictorFusions.toList()))
                     readIclAudit()?.optString("codec_checkpoint_path")?.takeIf { it.isNotBlank() }?.let { path ->
                         report.put("codec_checkpoint_bytes", File(path).length())
                         report.put("codec_checkpoint_stages", runCatching { File(path + ".stages").readText() }.getOrDefault(""))
@@ -1094,6 +1096,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         engine = null
         _uiState.update { it.copy(selectedBackendId = option.id, loaded = false,
             activeBackendName = null, error = null, status = "Selected ${option.label}; load model") }
+    }
+
+    fun togglePredictorFusion(key: String) {
+        val state = _uiState.value
+        if (state.busy || state.downloading || key !in setOf("QKV", "FFN", "SOFTMAX")) return
+        stopAudio()
+        engine?.close()
+        engine = null
+        val next = if (key in state.predictorFusions) state.predictorFusions - key else state.predictorFusions + key
+        _uiState.update { it.copy(predictorFusions = next, loaded = false,
+            activeBackendName = null, error = null, status = "Predictor options changed; load model") }
     }
 
     fun updateCpuThreads(value: Int) {
@@ -1761,6 +1774,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val threads = selectedCpuThreadCount()
         native.setCpuThreads(threads)
         if (!_uiState.value.loaded) {
+            for (key in listOf("QKV", "FFN", "SOFTMAX")) {
+                android.system.Os.setenv("VOICESTUDIO_PREDICTOR_FUSED_" + key,
+                    if (key in _uiState.value.predictorFusions) "1" else "0", true)
+            }
             if (!native.loadModels(modelDir.absolutePath, variant.talkerName)) {
                 error(native.getLastError() ?: "Native model load failed")
             }
@@ -2506,6 +2523,15 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             onModelChange = viewModel::selectModel,
             onLoad = viewModel::loadModel,
         )
+        Text("A2.20 experimental Predictor optimizations")
+        for (key in listOf("QKV", "FFN", "SOFTMAX")) {
+            OutlinedButton(
+                onClick = { viewModel.togglePredictorFusion(key) },
+                enabled = !state.busy && !state.downloading,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Fused $key: " + if (key in state.predictorFusions) "ON" else "OFF") }
+        }
+        Text("Changing an option unloads the model. Load again before generating.")
         OutlinedButton(
             onClick = { referenceAuditLauncher.launch("voicestudio-reference-encoding.json") },
             enabled = state.modelReady && !state.busy && !state.downloading && state.iclWav != null && state.iclText.isNotBlank(),
