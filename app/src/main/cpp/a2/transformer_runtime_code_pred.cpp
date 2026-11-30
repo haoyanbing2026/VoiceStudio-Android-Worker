@@ -181,7 +181,7 @@ bool TTSTransformer::predict_codes(const float * hidden, const int32_t * prev_co
         ggml_backend_sched_reset(impl_->state.sched);
         return false;
     }
-    ggml_backend_sched_synchronize(impl_->state.sched);
+    // graph_compute already synchronizes every scheduler backend (pinned GGML).
     vs_gpu_stage("code_pred COMPUTE_SYNC_END_READ_BEGIN");
 
     output.resize((cfg.n_codebooks - 1) * cfg.code_pred_vocab_size);
@@ -599,7 +599,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             ggml_backend_sched_reset(impl_->state.sched);
             return false;
         }
-        ggml_backend_sched_synchronize(impl_->state.sched);
+        // graph_compute already synchronizes every scheduler backend (pinned GGML).
     vs_gpu_stage("code_pred_prefill COMPUTE_SYNC_END_READ_BEGIN");
         if (predictor_probe) {
             for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
@@ -798,7 +798,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             ggml_backend_sched_reset(impl_->state.sched);
             return false;
         }
-        ggml_backend_sched_synchronize(impl_->state.sched);
+        // graph_compute already synchronizes every scheduler backend (pinned GGML).
     vs_gpu_stage("code_pred_step COMPUTE_SYNC_END_READ_BEGIN");
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
