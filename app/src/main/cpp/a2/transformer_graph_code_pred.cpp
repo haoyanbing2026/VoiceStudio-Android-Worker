@@ -9,6 +9,16 @@
 
 namespace qwen3_tts {
 
+// Normalize each head independently; flatten rows to avoid 3D kernel/broadcast ambiguity.
+static ggml_tensor * predictor_head_norm(ggml_context * ctx, ggml_tensor * x, float eps, bool cpu) {
+    if (cpu) return ggml_rms_norm(ctx, x, eps);
+    auto * rows = ggml_reshape_2d(ctx, ggml_cont(ctx, x), x->ne[0], x->ne[1] * x->ne[2]);
+    auto * ms = ggml_mean(ctx, ggml_sqr(ctx, rows));
+    auto * denom = ggml_sqrt(ctx, ggml_scale_bias(ctx, ms, 1.0f, eps));
+    auto * normalized = ggml_div(ctx, rows, ggml_repeat(ctx, denom, rows));
+    return ggml_reshape_3d(ctx, normalized, x->ne[0], x->ne[1], x->ne[2]);
+}
+
 static ggml_tensor * predictor_neox(ggml_context * ctx, ggml_tensor * x,
     ggml_tensor * c, ggml_tensor * sn) {
     const int64_t half = x->ne[0] / 2;
@@ -123,13 +133,13 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         Vcur = ggml_reshape_3d(ctx0, Vcur, head_dim, n_kv_head, 1);
 
         if (layer.attn_q_norm) {
-            Qcur = ggml_rms_norm(ctx0, Qcur, eps);
-            Qcur = ggml_mul(ctx0, Qcur, layer.attn_q_norm);
+            Qcur = predictor_head_norm(ctx0, Qcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Qcur = ggml_mul(ctx0, Qcur, ggml_repeat(ctx0, layer.attn_q_norm, Qcur));
         }
 
         if (layer.attn_k_norm) {
-            Kcur = ggml_rms_norm(ctx0, Kcur, eps);
-            Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
+            Kcur = predictor_head_norm(ctx0, Kcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Kcur = ggml_mul(ctx0, Kcur, ggml_repeat(ctx0, layer.attn_k_norm, Kcur));
         }
 
         struct ggml_tensor * Q = ggml_permute(ctx0, Qcur, 0, 2, 1, 3);
@@ -279,13 +289,15 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
 
         if (il == 0) { probe("pred_q_raw", Qcur); probe("pred_k_raw", Kcur); }
         if (layer.attn_q_norm) {
-            Qcur = ggml_rms_norm(ctx0, Qcur, eps);
-            Qcur = ggml_mul(ctx0, Qcur, layer.attn_q_norm);
+            Qcur = predictor_head_norm(ctx0, Qcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            if (il == 0) { probe("pred_q_unit", Qcur); probe("pred_q_weight", layer.attn_q_norm); }
+            Qcur = ggml_mul(ctx0, Qcur, ggml_repeat(ctx0, layer.attn_q_norm, Qcur));
         }
 
         if (layer.attn_k_norm) {
-            Kcur = ggml_rms_norm(ctx0, Kcur, eps);
-            Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
+            Kcur = predictor_head_norm(ctx0, Kcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            if (il == 0) { probe("pred_k_unit", Kcur); probe("pred_k_weight", layer.attn_k_norm); }
+            Kcur = ggml_mul(ctx0, Kcur, ggml_repeat(ctx0, layer.attn_k_norm, Kcur));
         }
 
         if (il == 0) { probe("pred_q_norm", Qcur); probe("pred_k_norm", Kcur); }
@@ -464,13 +476,13 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         Vcur = ggml_reshape_3d(ctx0, Vcur, head_dim, n_kv_head, n_tokens);
 
         if (layer.attn_q_norm) {
-            Qcur = ggml_rms_norm(ctx0, Qcur, eps);
-            Qcur = ggml_mul(ctx0, Qcur, layer.attn_q_norm);
+            Qcur = predictor_head_norm(ctx0, Qcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Qcur = ggml_mul(ctx0, Qcur, ggml_repeat(ctx0, layer.attn_q_norm, Qcur));
         }
 
         if (layer.attn_k_norm) {
-            Kcur = ggml_rms_norm(ctx0, Kcur, eps);
-            Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
+            Kcur = predictor_head_norm(ctx0, Kcur, eps, ggml_backend_is_cpu(impl->state.backend));
+            Kcur = ggml_mul(ctx0, Kcur, ggml_repeat(ctx0, layer.attn_k_norm, Kcur));
         }
 
         if (use_code_pred_mrope) {
