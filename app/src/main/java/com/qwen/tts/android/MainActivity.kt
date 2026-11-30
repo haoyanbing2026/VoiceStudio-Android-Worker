@@ -678,7 +678,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun probeInterruptedCodecCpu() = runCodecRecovery(true, true)
 
-    private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false) {
+    fun benchmarkDecoderCpu() = runCodecRecovery(true, true, true)
+    fun benchmarkDecoderVulkan() = runCodecRecovery(true, false, true)
+    fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
+
+    private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
+                                 benchmark: Boolean = false, deepProfile: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val audit = readIclAudit() ?: run {
             _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
@@ -728,13 +733,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         check(native.setBackendPreference(if (probe && !cpuProbe) QwenEngine.BACKEND_GPU else QwenEngine.BACKEND_CPU))
                         native.setCpuThreads(selectedCpuThreadCount())
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
                         try {
                             if (probe) {
                                 File(path + ".stages").appendText("\nPROBE_BACKEND ${if (cpuProbe) "CPU" else "VULKAN"}\n")
-                                android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
+                                if (!benchmark) android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
+                                else android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
                             }
+                            val decodeStart = SystemClock.elapsedRealtime()
                             val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                            if (benchmark) {
+                                val elapsed = SystemClock.elapsedRealtime() - decodeStart
+                                File(path + ".stages").appendText("\nA221_DECODER_BENCHMARK backend=${if (cpuProbe) "CPU" else "VULKAN"} threads=${_uiState.value.decoderThreads} deep=$deepProfile wall_ms=$elapsed samples=${audio.size}\n")
+                            }
                             if (probe) {
                                 val tag = if (cpuProbe) "cpu" else "vulkan"
                                 val output = File(path + ".$tag.f32")
@@ -766,6 +779,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             audio
                         } finally {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_PROFILE")
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_THREADS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                         }
                     } finally { native.close() }
@@ -2594,6 +2609,13 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Run 3-frame transformer probe (selected backend)") }
         OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
+        Text("A2.21 Decoder-only benchmarks (saved codec)")
+        OutlinedButton(onClick = viewModel::benchmarkDecoderCpu,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder CPU") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderVulkan,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder Vulkan") }
+        OutlinedButton(onClick = viewModel::profileDecoderVulkan,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Profile Decoder Vulkan (deep)") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecCpu,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Test saved codec on CPU (reference)") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecVulkan,
