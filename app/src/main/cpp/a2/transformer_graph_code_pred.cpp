@@ -1,4 +1,5 @@
 #include "tts_transformer.h"
+#include "ggml-cpu.h"
 #include "transformer/transformer_state_internal.h"
 #include "transformer/transformer_internal.h"
 
