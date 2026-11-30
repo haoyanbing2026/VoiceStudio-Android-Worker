@@ -9,6 +9,17 @@ namespace qwen3_tts {
 namespace {
 
 struct ggml_tensor * as_f16_conv_weight(struct ggml_context * ctx, struct ggml_tensor * w) {
+    if (w) {
+        const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+        if (path && *path) {
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A221_CONV_WEIGHT name=%s type=%s bytes=%zu graph_cast=%d\n",
+                    w->name, ggml_type_name(w->type), ggml_nbytes(w),
+                    (int)(w->type != GGML_TYPE_F16));
+                std::fclose(f);
+            }
+        }
+    }
     if (!w || w->type == GGML_TYPE_F16) {
         return w;
     }
