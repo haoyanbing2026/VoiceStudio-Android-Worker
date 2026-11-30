@@ -76,6 +76,35 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         return true;
     }
 
+    // A2.21: opt-in generation-local CPU thread override.
+    if (const char * value = std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
+        char * end = nullptr;
+        const long threads = std::strtol(value, &end, 10);
+        if (end != value && *end == '\0' && threads >= 1 && threads <= 64) {
+            auto & state = impl_->state;
+            ggml_backend_t cpu = state.backend_cpu ? state.backend_cpu : state.backend;
+            auto dev = cpu ? ggml_backend_get_device(cpu) : nullptr;
+            const char * status = "NO_CPU_BACKEND";
+            if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                auto reg = ggml_backend_dev_backend_reg(dev);
+                auto setter = reg ? (ggml_backend_set_n_threads_t)
+                    ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : nullptr;
+                status = "UNSUPPORTED";
+                if (setter) {
+                    setter(cpu, (int)threads);
+                    status = "SET";
+                }
+            }
+            const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE");
+            if (trace && *trace) {
+                if (FILE * f = std::fopen(trace, "a")) {
+                    std::fprintf(f, "A221_GENERATION_THREADS_%s %ld\n", status, threads);
+                    std::fclose(f);
+                }
+            }
+        }
+    }
+
     const auto & cfg = impl_->model.config;
     const auto & trace_cfg = transformer_internal::get_debug_trace_config();
     if (trace_cfg.enabled) {
