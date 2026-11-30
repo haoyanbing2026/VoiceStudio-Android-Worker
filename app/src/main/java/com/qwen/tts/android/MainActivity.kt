@@ -775,6 +775,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val decodeStart = SystemClock.elapsedRealtime()
                             val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
                             require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
+                            if (markWeights) {
+                                val peak = audio.maxOf { kotlin.math.abs(it) }
+                                val rms = kotlin.math.sqrt(audio.sumOf { it.toDouble() * it.toDouble() } / audio.size)
+                                stageFile.appendText("\nA222_WAVE_STATS samples=${audio.size} peak=$peak rms=$rms\n")
+                                require(peak <= 1.001f && rms > 1e-6) { "Experimental decoder output out of range or silent" }
+                            }
                             if (benchmark) {
                                 val elapsed = SystemClock.elapsedRealtime() - decodeStart
                                 stageFile.appendText("\nA221_ENV_END ${decoderEnvironmentSnapshot()}\n")
@@ -806,9 +812,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         peak = maxOf(peak, kotlin.math.abs(d))
                                     }
                                     val cosine = if (aa > 0 && bb > 0) ab / kotlin.math.sqrt(aa*bb) else 0.0
-                                    File(path + ".stages").appendText("\nPROBE_COMPARE candidate=$policy reference=${other.name} samples=${audio.size} cosine=$cosine rmse=${kotlin.math.sqrt(dd/audio.size)} max_abs=$peak\n")
+                                    val rmse = kotlin.math.sqrt(dd/audio.size)
+                                    File(path + ".stages").appendText("\nPROBE_COMPARE candidate=$policy reference=${other.name} samples=${audio.size} cosine=$cosine rmse=$rmse max_abs=$peak\n")
+                                    if (markWeights) {
+                                        val relativeRmse = if (bb > 0) kotlin.math.sqrt(dd / bb) else Double.POSITIVE_INFINITY
+                                        val passed = cosine.isFinite() && relativeRmse.isFinite() && cosine >= 0.995 && relativeRmse <= 0.10 && peak <= 0.10
+                                        stageFile.appendText("\nA222_WAVE_GATE status=${if (passed) "PASS" else "FAIL"} relative_rmse=$relativeRmse cosine=$cosine max_abs=$peak\n")
+                                        check(passed) { "Experimental waveform differs from baseline; samples retained for diagnosis" }
+                                    }
                                 } else if (benchmark && other != output) {
                                     File(path + ".stages").appendText("\nA221_COMPARE_UNAVAILABLE candidate=$policy reference=${other.name} reason=missing_or_length_mismatch\n")
+                                    if (markWeights) {
+                                        stageFile.appendText("\nA222_WAVE_GATE status=UNVERIFIED reason=missing_or_length_mismatch\n")
+                                        error("Experimental waveform unverified: matching baseline required")
+                                    }
                                 }
                             }
                             audio
