@@ -34,6 +34,7 @@ thread_local PredictorRopeTable predictor_rope_table;
 // Scratch storage is private to the inference thread; every upload is fully overwritten.
 struct PredictorScratch {
     std::vector<float> logits, mask;
+    std::vector<uint8_t> zero_bytes;
 };
 thread_local PredictorScratch predictor_scratch;
 void vs_gpu_stage(const char * stage) {
@@ -331,12 +332,16 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
     clear_code_pred_kv_cache();
     // Masked cache slots must also contain finite values: NaN * 0 is NaN.
     for (auto * cache : impl_->state.code_pred_cache.k_cache) {
-        std::vector<uint8_t> zeros(ggml_nbytes(cache), 0);
-        ggml_backend_tensor_set(cache, zeros.data(), 0, zeros.size());
+        const size_t bytes = ggml_nbytes(cache);
+        auto & zeros = predictor_scratch.zero_bytes;
+        if (zeros.size() < bytes) zeros.resize(bytes, uint8_t{0});
+        ggml_backend_tensor_set(cache, zeros.data(), 0, bytes);
     }
     for (auto * cache : impl_->state.code_pred_cache.v_cache) {
-        std::vector<uint8_t> zeros(ggml_nbytes(cache), 0);
-        ggml_backend_tensor_set(cache, zeros.data(), 0, zeros.size());
+        const size_t bytes = ggml_nbytes(cache);
+        auto & zeros = predictor_scratch.zero_bytes;
+        if (zeros.size() < bytes) zeros.resize(bytes, uint8_t{0});
+        ggml_backend_tensor_set(cache, zeros.data(), 0, bytes);
     }
     if (hidden) {
         for (int i = 0; i < cfg.hidden_size; ++i) {
