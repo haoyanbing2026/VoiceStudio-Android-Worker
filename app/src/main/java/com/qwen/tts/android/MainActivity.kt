@@ -263,6 +263,11 @@ data class QwenTtsUiState(
     val predictorFusions: Set<String> = emptySet(),
     val generationThreads: Int = 0,
     val decoderThreads: Int = 0,
+    val decoderTestState: String = "IDLE",
+    val decoderTestName: String = "",
+    val decoderTestStage: String = "",
+    val decoderTestElapsedMillis: Long = 0,
+    val decoderTestMessage: String = "",
     val selectedLanguageId: Int = 2050,
     val tokenizeMillis: Long = 0,
     val encodeMillis: Long = 0,
@@ -709,12 +714,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
                                  benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
+        val testName = if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
+        _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "") }
         val audit = readIclAudit() ?: run {
-            _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
+            _uiState.update { it.copy(decoderTestState = "FAILED", decoderTestMessage = "No previous task audit found", status = "Recovery unavailable", error = "No previous task audit found") }
             return
         }
         if (!probe && audit.optString("application_status") == "saved") {
-            _uiState.update { it.copy(status = "Audio already saved; use Vulkan probe for testing") }
+            _uiState.update { it.copy(decoderTestState = "FAILED", decoderTestMessage = "Audio already saved; use Vulkan probe for testing", status = "Audio already saved; use Vulkan probe for testing") }
             return
         }
         val path = audit.optString("codec_checkpoint_path")
@@ -723,7 +730,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val variant = QwenModel.variantById(audit.optString("recovery_model_id"))
         if (!checkpoint.isFile || text.isBlank() || audit.optString("recovery_model_id") != variant.id ||
             checkpoint.name != "hybrid-${audit.optString("attempt_id")}.codec") {
-            _uiState.update { it.copy(error = "No matching interrupted codec checkpoint") }
+            _uiState.update { it.copy(decoderTestState = "FAILED", decoderTestMessage = "No matching interrupted codec checkpoint", error = "No matching interrupted codec checkpoint") }
             return
         }
         stopAudio()
@@ -744,7 +751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }.getOrDefault("Validating")
                     }
                     val seconds = (SystemClock.elapsedRealtime() - started) / 1000
-                    _uiState.update { it.copy(status = "${if (cpuProbe) "CPU reference probe" else if (probe) "Vulkan probe" else "CPU recovery"}: $stage ($seconds s)") }
+                    _uiState.update { it.copy(decoderTestStage = stage, decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, status = "${if (cpuProbe) "CPU reference probe" else if (probe) "Vulkan probe" else "CPU recovery"}: $stage ($seconds s)") }
                     kotlinx.coroutines.delay(1000)
                 }
             }
@@ -844,7 +851,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ticker.cancel()
             result.fold(onSuccess = { audio ->
                 if (probe) {
-                    _uiState.update { it.copy(busy = false, status = "${if (cpuProbe) "CPU reference" else "Vulkan"} probe succeeded: ${audio.size} samples; checkpoint retained") }
+                    _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "${audio.size} samples; ${if (markWeights) "waveform gate PASS" else "checkpoint retained"}", status = "${if (cpuProbe) "CPU reference" else "Vulkan"} probe succeeded: ${audio.size} samples; checkpoint retained") }
                     return@fold
                 }
                 lastIclAudit = audit
@@ -852,10 +859,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val elapsed = SystemClock.elapsedRealtime() - started
                 _uiState.update { it.copy(status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
                 persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit).join()
-                _uiState.update { it.copy(busy = false) }
+                _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "Recovered ${audio.size} samples") }
                 playAudio()
             }, onFailure = { e ->
-                _uiState.update { it.copy(busy = false, status = "Recovery failed", error = e.message) }
+                _uiState.update { it.copy(busy = false, decoderTestState = if (e is kotlinx.coroutines.CancellationException) "INTERRUPTED" else "FAILED", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = e.message ?: e.javaClass.simpleName, status = "Recovery failed", error = e.message) }
             })
         }
     }
