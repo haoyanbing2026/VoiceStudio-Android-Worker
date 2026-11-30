@@ -31,6 +31,11 @@ struct PredictorRopeTable {
     }
 };
 thread_local PredictorRopeTable predictor_rope_table;
+// Scratch storage is private to the inference thread; every upload is fully overwritten.
+struct PredictorScratch {
+    std::vector<float> logits, mask;
+};
+thread_local PredictorScratch predictor_scratch;
 void vs_gpu_stage(const char * stage) {
     // High-frequency tracing is opt-in after first-frame diagnosis.
     if (!std::getenv("VOICESTUDIO_VERBOSE_TRANSFORMER_TRACE") &&
@@ -382,7 +387,8 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
     }
     probe_values("hidden", 0, hidden, cfg.hidden_size, codebook_0_token);
     output.resize(15);
-    std::vector<float> logits_data(cfg.code_pred_vocab_size);
+    auto & logits_data = predictor_scratch.logits;
+    logits_data.resize(cfg.code_pred_vocab_size);
     int64_t local_subseq = sampling_subseq ? *sampling_subseq : 0;
     transformer_sampling_state sampling{resolve_sampling_seed(seed), local_subseq};
 
@@ -523,8 +529,10 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 ggml_backend_sched_reset(impl_->state.sched);
                 return false;
             }
-            std::vector<float> mask32;
-            for (auto x : impl_->state.code_pred_prefill_mask) mask32.push_back(ggml_fp16_to_fp32(x));
+            auto & mask32 = predictor_scratch.mask;
+            const auto & source_mask = impl_->state.code_pred_prefill_mask;
+            mask32.resize(source_mask.size());
+            for (size_t i = 0; i < source_mask.size(); ++i) mask32[i] = ggml_fp16_to_fp32(source_mask[i]);
             ggml_backend_tensor_set(inp_mask, mask32.data(), 0, mask32.size() * sizeof(float));
         }
 #ifdef QWEN3_TTS_TIMING
@@ -721,7 +729,8 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         if (inp_mask) {
             const size_t n_ctx = (size_t) impl_->state.code_pred_cache.n_ctx;
             const ggml_fp16_t * mask = impl_->state.code_pred_step_masks.data() + (size_t) step * n_ctx;
-            std::vector<float> mask32(n_ctx);
+            auto & mask32 = predictor_scratch.mask;
+            mask32.resize(n_ctx);
             for (int i = 0; i < n_ctx; ++i) mask32[i] = ggml_fp16_to_fp32(mask[i]);
             ggml_backend_tensor_set(inp_mask, mask32.data(), 0, mask32.size() * sizeof(float));
         }
