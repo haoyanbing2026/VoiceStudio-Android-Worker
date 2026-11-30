@@ -767,7 +767,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(busy = true, loaded = false, status = if (cpuProbe) "Testing CPU reference decoder" else if (probe) "Testing Vulkan decoder" else "Recovering audio on CPU", error = null) }
         viewModelScope.launch {
             val started = SystemClock.elapsedRealtime()
-            stageFile.appendText("TEST_BEGIN id=$testId checkpoint=${checkpoint.name}\n")
+            val logStart = runCatching { stageFile.appendText("TEST_BEGIN id=$testId checkpoint=${checkpoint.name}\n") }
+            if (logStart.isFailure) {
+                _uiState.update { it.copy(busy = false, decoderTestState = "FAILED", decoderTestMessage = "Cannot create test log: ${logStart.exceptionOrNull()?.message}") }
+                saveDecoderTestState()
+                return@launch
+            }
             val initialLength = stageFile.length()
             val ticker = launch {
                 while (true) {
@@ -780,6 +785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val seconds = (SystemClock.elapsedRealtime() - started) / 1000
                     _uiState.update { it.copy(decoderTestStage = stage, decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, status = "${if (cpuProbe) "CPU reference probe" else if (probe) "Vulkan probe" else "CPU recovery"}: $stage ($seconds s)") }
+                    if (seconds % 5L == 0L) saveDecoderTestState()
                     kotlinx.coroutines.delay(1000)
                 }
             }
@@ -809,6 +815,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (benchmark) stageFile.appendText("\nA221_ENV_BEGIN ${decoderEnvironmentSnapshot()}\n")
                             val decodeStart = SystemClock.elapsedRealtime()
                             val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                            stageFile.appendText("\nTEST_AUDIO_RETURNED samples=${audio.size}\n")
                             require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
                             if (markWeights) {
                                 val peak = audio.maxOf { kotlin.math.abs(it) }
@@ -881,7 +888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { stageFile.readLines().filter { line -> listOf("A221_DECODER_GRAPH", "A221_DECODER_BENCHMARK", "A222_WAVE_STATS", "A222_WAVE_GATE").any { line.startsWith(it + " ") } }.joinToString("\n") }.getOrDefault("")
             }
             _uiState.update { it.copy(decoderTestMetrics = metrics) }
-            stageFile.appendText("\nTEST_NATIVE_RESULT success=${result.isSuccess} elapsed_ms=${SystemClock.elapsedRealtime() - started} error=${result.exceptionOrNull()?.message ?: ""}\n")
+            runCatching { stageFile.appendText("\nTEST_NATIVE_RESULT success=${result.isSuccess} elapsed_ms=${SystemClock.elapsedRealtime() - started} error=${result.exceptionOrNull()?.message ?: ""}\n") }
             result.fold(onSuccess = { audio ->
                 if (probe) {
                     _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "${audio.size} samples; ${if (markWeights) "waveform gate PASS" else "checkpoint retained"}", status = "${if (cpuProbe) "CPU reference" else "Vulkan"} probe succeeded: ${audio.size} samples; checkpoint retained") }
@@ -2713,7 +2720,7 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                             Text("Decoder / 解码耗时: " + (millis?.let { "%.3f s".format(it / 1000.0) } ?: "Unconfirmed"))
                             Text("Samples / 采样数: " + (metric(bench, "samples") ?: "Unconfirmed"))
                             Text("Waveform / 波形检查: " + (metric(gate, "status") ?: "Not verified"))
-                            if (graph.isNotBlank()) Text(graph, style = MaterialTheme.typography.bodySmall)
+                            if (graph.isNotBlank() && advanced) Text(graph, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
