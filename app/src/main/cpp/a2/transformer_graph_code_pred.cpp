@@ -177,8 +177,24 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         cur = ggml_rms_norm(ctx0, inpFF, eps);
         cur = ggml_mul(ctx0, cur, layer.ffn_norm);
 
-        struct ggml_tensor * gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
-        struct ggml_tensor * up = ggml_mul_mat(ctx0, layer.ffn_up, cur);
+        struct ggml_tensor * gate = nullptr;
+        struct ggml_tensor * up = nullptr;
+        auto * packed_ffn = layer.ffn_gate->view_src;
+        if (!ggml_backend_is_cpu(impl->state.backend) && packed_ffn &&
+            layer.ffn_up->view_src == packed_ffn &&
+            layer.ffn_gate->view_offs == 0 &&
+            layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
+            packed_ffn->ne[1] == layer.ffn_gate->ne[1] + layer.ffn_up->ne[1]) {
+            auto * projected_ffn = ggml_mul_mat(ctx0, packed_ffn, cur);
+            gate = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0));
+            up = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_up->ne[1], projected_ffn->ne[1], projected_ffn->nb[1],
+                layer.ffn_gate->ne[1] * projected_ffn->nb[0]));
+        } else {
+            gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
+            up = ggml_mul_mat(ctx0, layer.ffn_up, cur);
+        }
 
         gate = ggml_silu(ctx0, gate);
         cur = ggml_mul(ctx0, gate, up);
@@ -397,8 +413,24 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         cur = ggml_rms_norm(ctx0, inpFF, eps);
         cur = ggml_mul(ctx0, cur, layer.ffn_norm);
 
-        struct ggml_tensor * gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
-        struct ggml_tensor * up = ggml_mul_mat(ctx0, layer.ffn_up, cur);
+        struct ggml_tensor * gate = nullptr;
+        struct ggml_tensor * up = nullptr;
+        auto * packed_ffn = layer.ffn_gate->view_src;
+        if (!ggml_backend_is_cpu(impl->state.backend) && packed_ffn &&
+            layer.ffn_up->view_src == packed_ffn &&
+            layer.ffn_gate->view_offs == 0 &&
+            layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
+            packed_ffn->ne[1] == layer.ffn_gate->ne[1] + layer.ffn_up->ne[1]) {
+            auto * projected_ffn = ggml_mul_mat(ctx0, packed_ffn, cur);
+            gate = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0));
+            up = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_up->ne[1], projected_ffn->ne[1], projected_ffn->nb[1],
+                layer.ffn_gate->ne[1] * projected_ffn->nb[0]));
+        } else {
+            gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
+            up = ggml_mul_mat(ctx0, layer.ffn_up, cur);
+        }
 
         gate = ggml_silu(ctx0, gate);
         cur = ggml_mul(ctx0, gate, up);
@@ -614,8 +646,24 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         cur = ggml_rms_norm(ctx0, inpFF, eps);
         cur = ggml_mul(ctx0, cur, layer.ffn_norm);
 
-        struct ggml_tensor * gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
-        struct ggml_tensor * up = ggml_mul_mat(ctx0, layer.ffn_up, cur);
+        struct ggml_tensor * gate = nullptr;
+        struct ggml_tensor * up = nullptr;
+        auto * packed_ffn = layer.ffn_gate->view_src;
+        if (!ggml_backend_is_cpu(impl->state.backend) && packed_ffn &&
+            layer.ffn_up->view_src == packed_ffn &&
+            layer.ffn_gate->view_offs == 0 &&
+            layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
+            packed_ffn->ne[1] == layer.ffn_gate->ne[1] + layer.ffn_up->ne[1]) {
+            auto * projected_ffn = ggml_mul_mat(ctx0, packed_ffn, cur);
+            gate = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0));
+            up = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_up->ne[1], projected_ffn->ne[1], projected_ffn->nb[1],
+                layer.ffn_gate->ne[1] * projected_ffn->nb[0]));
+        } else {
+            gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
+            up = ggml_mul_mat(ctx0, layer.ffn_up, cur);
+        }
 
         gate = ggml_silu(ctx0, gate);
         cur = ggml_mul(ctx0, gate, up);
