@@ -685,6 +685,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun benchmarkDecoderVulkan() = runCodecRecovery(true, false, true)
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
 
+    private fun decoderEnvironmentSnapshot(): String {
+        val app = getApplication<Application>()
+        val thermal = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 29)
+                (app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus
+            else -1
+        }.getOrDefault(-1)
+        val battery = runCatching {
+            app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                ?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+        }.getOrDefault(-1)
+        val mem = runCatching {
+            val info = android.app.ActivityManager.MemoryInfo()
+            (app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(info)
+            info
+        }.getOrNull()
+        return "thermal=$thermal battery_temp_tenths_c=$battery available_ram_bytes=${mem?.availMem ?: -1L} low_memory=${mem?.lowMemory ?: "unknown"} process_cpu_ms=${android.os.Process.getElapsedCpuTime()} elapsed_ms=${SystemClock.elapsedRealtime()}"
+    }
+
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
                                  benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "") {
         if (_uiState.value.busy || _uiState.value.downloading) return
@@ -747,11 +766,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 if (!benchmark) android.system.Os.setenv("VOICESTUDIO_DECODER_NUMERIC_PROBE", "1", true)
                                 else android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
                             }
+                            if (benchmark) stageFile.appendText("\nA221_ENV_BEGIN ${decoderEnvironmentSnapshot()}\n")
                             val decodeStart = SystemClock.elapsedRealtime()
                             val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
                             require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
                             if (benchmark) {
                                 val elapsed = SystemClock.elapsedRealtime() - decodeStart
+                                stageFile.appendText("\nA221_ENV_END ${decoderEnvironmentSnapshot()}\n")
                                 File(path + ".stages").appendText("\nA221_DECODER_BENCHMARK backend=${if (cpuProbe) "CPU" else "VULKAN"} threads=${_uiState.value.decoderThreads} deep=$deepProfile wall_ms=$elapsed samples=${audio.size}\n")
                             }
                             if (probe) {
