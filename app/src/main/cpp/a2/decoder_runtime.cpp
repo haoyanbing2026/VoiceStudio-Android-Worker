@@ -53,6 +53,28 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         return false;
     }
 
+    // A2.21: opt-in decoder-local CPU thread override, including Vulkan fallback.
+    // Default leaves the existing backend configuration untouched.
+    if (const char * value = std::getenv("VOICESTUDIO_DECODER_THREADS")) {
+        char * end = nullptr;
+        const long threads = std::strtol(value, &end, 10);
+        if (end != value && *end == '\0' && threads >= 1 && threads <= 64) {
+            ggml_backend_t cpu = state.backend_cpu ? state.backend_cpu : state.backend;
+            auto dev = cpu ? ggml_backend_get_device(cpu) : nullptr;
+            if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+                auto reg = ggml_backend_dev_backend_reg(dev);
+                auto setter = reg ? (ggml_backend_set_n_threads_t)
+                    ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : nullptr;
+                if (setter) {
+                    setter(cpu, (int)threads);
+                    decoder_stage("A221_DECODER_THREADS_SET", (int)threads);
+                } else {
+                    decoder_stage("A221_DECODER_THREADS_UNSUPPORTED", (int)threads);
+                }
+            }
+        }
+    }
+
     const auto & cfg = model.config;
 
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) {
