@@ -124,9 +124,30 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         cur = ggml_rms_norm(ctx0, inpL, eps);
         cur = ggml_mul(ctx0, cur, layer.attn_norm);
 
-        struct ggml_tensor * Qcur = ggml_mul_mat(ctx0, layer.attn_q, cur);
-        struct ggml_tensor * Kcur = ggml_mul_mat(ctx0, layer.attn_k, cur);
-        struct ggml_tensor * Vcur = ggml_mul_mat(ctx0, layer.attn_v, cur);
+        struct ggml_tensor * Qcur = nullptr;
+        struct ggml_tensor * Kcur = nullptr;
+        struct ggml_tensor * Vcur = nullptr;
+        auto * packed = layer.attn_q->view_src;
+        if (!ggml_backend_is_cpu(impl->state.backend) && packed &&
+            layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
+            layer.attn_q->view_offs == 0 &&
+            layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
+            layer.attn_v->view_offs == ggml_nbytes(layer.attn_q) + ggml_nbytes(layer.attn_k) &&
+            packed->ne[1] == layer.attn_q->ne[1] + layer.attn_k->ne[1] + layer.attn_v->ne[1]) {
+            auto * projected = ggml_mul_mat(ctx0, packed, cur);
+            auto slice = [&](ggml_tensor * weight) {
+                const size_t row = weight->view_offs / packed->nb[1];
+                return ggml_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
+                    projected->ne[1], projected->nb[1], row * projected->nb[0]));
+            };
+            Qcur = slice(layer.attn_q);
+            Kcur = slice(layer.attn_k);
+            Vcur = slice(layer.attn_v);
+        } else {
+            Qcur = ggml_mul_mat(ctx0, layer.attn_q, cur);
+            Kcur = ggml_mul_mat(ctx0, layer.attn_k, cur);
+            Vcur = ggml_mul_mat(ctx0, layer.attn_v, cur);
+        }
 
         Qcur = ggml_reshape_3d(ctx0, Qcur, head_dim, n_head, 1);
         Kcur = ggml_reshape_3d(ctx0, Kcur, head_dim, n_kv_head, 1);
@@ -279,9 +300,30 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         cur = ggml_rms_norm(ctx0, inpL, eps);
         cur = ggml_mul(ctx0, cur, layer.attn_norm);
 
-        struct ggml_tensor * Qcur = ggml_mul_mat(ctx0, layer.attn_q, cur);
-        struct ggml_tensor * Kcur = ggml_mul_mat(ctx0, layer.attn_k, cur);
-        struct ggml_tensor * Vcur = ggml_mul_mat(ctx0, layer.attn_v, cur);
+        struct ggml_tensor * Qcur = nullptr;
+        struct ggml_tensor * Kcur = nullptr;
+        struct ggml_tensor * Vcur = nullptr;
+        auto * packed = layer.attn_q->view_src;
+        if (!ggml_backend_is_cpu(impl->state.backend) && packed &&
+            layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
+            layer.attn_q->view_offs == 0 &&
+            layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
+            layer.attn_v->view_offs == ggml_nbytes(layer.attn_q) + ggml_nbytes(layer.attn_k) &&
+            packed->ne[1] == layer.attn_q->ne[1] + layer.attn_k->ne[1] + layer.attn_v->ne[1]) {
+            auto * projected = ggml_mul_mat(ctx0, packed, cur);
+            auto slice = [&](ggml_tensor * weight) {
+                const size_t row = weight->view_offs / packed->nb[1];
+                return ggml_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
+                    projected->ne[1], projected->nb[1], row * projected->nb[0]));
+            };
+            Qcur = slice(layer.attn_q);
+            Kcur = slice(layer.attn_k);
+            Vcur = slice(layer.attn_v);
+        } else {
+            Qcur = ggml_mul_mat(ctx0, layer.attn_q, cur);
+            Kcur = ggml_mul_mat(ctx0, layer.attn_k, cur);
+            Vcur = ggml_mul_mat(ctx0, layer.attn_v, cur);
+        }
 
         Qcur = ggml_reshape_3d(ctx0, Qcur, head_dim, n_head, n_tokens);
         Kcur = ggml_reshape_3d(ctx0, Kcur, head_dim, n_kv_head, n_tokens);
@@ -467,9 +509,30 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         cur = ggml_rms_norm(ctx0, inpL, eps);
         cur = ggml_mul(ctx0, cur, layer.attn_norm);
 
-        struct ggml_tensor * Qcur = ggml_mul_mat(ctx0, layer.attn_q, cur);
-        struct ggml_tensor * Kcur = ggml_mul_mat(ctx0, layer.attn_k, cur);
-        struct ggml_tensor * Vcur = ggml_mul_mat(ctx0, layer.attn_v, cur);
+        struct ggml_tensor * Qcur = nullptr;
+        struct ggml_tensor * Kcur = nullptr;
+        struct ggml_tensor * Vcur = nullptr;
+        auto * packed = layer.attn_q->view_src;
+        if (!ggml_backend_is_cpu(impl->state.backend) && packed &&
+            layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
+            layer.attn_q->view_offs == 0 &&
+            layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
+            layer.attn_v->view_offs == ggml_nbytes(layer.attn_q) + ggml_nbytes(layer.attn_k) &&
+            packed->ne[1] == layer.attn_q->ne[1] + layer.attn_k->ne[1] + layer.attn_v->ne[1]) {
+            auto * projected = ggml_mul_mat(ctx0, packed, cur);
+            auto slice = [&](ggml_tensor * weight) {
+                const size_t row = weight->view_offs / packed->nb[1];
+                return ggml_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
+                    projected->ne[1], projected->nb[1], row * projected->nb[0]));
+            };
+            Qcur = slice(layer.attn_q);
+            Kcur = slice(layer.attn_k);
+            Vcur = slice(layer.attn_v);
+        } else {
+            Qcur = ggml_mul_mat(ctx0, layer.attn_q, cur);
+            Kcur = ggml_mul_mat(ctx0, layer.attn_k, cur);
+            Vcur = ggml_mul_mat(ctx0, layer.attn_v, cur);
+        }
 
         Qcur = ggml_reshape_3d(ctx0, Qcur, head_dim, n_head, n_tokens);
         Kcur = ggml_reshape_3d(ctx0, Kcur, head_dim, n_kv_head, n_tokens);
