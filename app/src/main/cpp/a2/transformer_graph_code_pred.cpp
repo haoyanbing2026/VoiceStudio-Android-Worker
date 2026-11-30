@@ -8,6 +8,16 @@
 
 namespace qwen3_tts {
 
+static ggml_tensor * predictor_neox(ggml_context * ctx, ggml_tensor * x,
+    ggml_tensor * c, ggml_tensor * sn) {
+    const int64_t half = x->ne[0] / 2;
+    auto * lo = ggml_cont(ctx, ggml_view_3d(ctx, x, half, x->ne[1], x->ne[2], x->nb[1], x->nb[2], 0));
+    auto * hi = ggml_cont(ctx, ggml_view_3d(ctx, x, half, x->ne[1], x->ne[2], x->nb[1], x->nb[2], half * sizeof(float)));
+    auto * a = ggml_sub(ctx, ggml_mul(ctx, lo, c), ggml_mul(ctx, hi, sn));
+    auto * b = ggml_add(ctx, ggml_mul(ctx, hi, c), ggml_mul(ctx, lo, sn));
+    return ggml_concat(ctx, a, b, 0);
+}
+
 // Standard attention with F32 arithmetic and the same additive mask.
 // Q/K/V layout: [head_dim, sequence, heads].
 static ggml_tensor * predictor_standard_attention(ggml_context * ctx,
@@ -207,6 +217,12 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
     struct ggml_tensor * inp_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
     ggml_set_name(inp_pos, "inp_pos");
     ggml_set_input(inp_pos);
+    auto * rope_cos = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, head_dim / 2, 1, n_tokens);
+    auto * rope_sin = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, head_dim / 2, 1, n_tokens);
+    ggml_set_name(rope_cos, "pred_rope_cos");
+    ggml_set_name(rope_sin, "pred_rope_sin");
+    ggml_set_input(rope_cos);
+    ggml_set_input(rope_sin);
 
     struct ggml_tensor * inp_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_kv_ctx, n_tokens);
     ggml_set_name(inp_mask, "inp_mask");
@@ -260,6 +276,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         Kcur = ggml_reshape_3d(ctx0, Kcur, head_dim, n_kv_head, n_tokens);
         Vcur = ggml_reshape_3d(ctx0, Vcur, head_dim, n_kv_head, n_tokens);
 
+        if (il == 0) { probe("pred_q_raw", Qcur); probe("pred_k_raw", Kcur); }
         if (layer.attn_q_norm) {
             Qcur = ggml_rms_norm(ctx0, Qcur, eps);
             Qcur = ggml_mul(ctx0, Qcur, layer.attn_q_norm);
@@ -270,6 +287,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
             Kcur = ggml_mul(ctx0, Kcur, layer.attn_k_norm);
         }
 
+        if (il == 0) { probe("pred_q_norm", Qcur); probe("pred_k_norm", Kcur); }
         if (use_code_pred_mrope) {
             Qcur = ggml_rope_multi(ctx0, Qcur, inp_mrope_pos, nullptr,
                                    head_dim, mrope_sections, GGML_ROPE_TYPE_MROPE, 0,
@@ -279,13 +297,9 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
                                    head_dim, mrope_sections, GGML_ROPE_TYPE_MROPE, 0,
                                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         } else {
-            Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr,
-                                 head_dim, GGML_ROPE_TYPE_NEOX, 0,
-                                 rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            Qcur = predictor_neox(ctx0, Qcur, rope_cos, rope_sin);
 
-            Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr,
-                                 head_dim, GGML_ROPE_TYPE_NEOX, 0,
-                                 rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            Kcur = predictor_neox(ctx0, Kcur, rope_cos, rope_sin);
         }
 
         struct ggml_tensor * k_cache = impl->state.code_pred_cache.k_cache[il];
@@ -389,6 +403,12 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
     struct ggml_tensor * inp_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);
     ggml_set_name(inp_pos, "inp_pos");
     ggml_set_input(inp_pos);
+    auto * rope_cos = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, head_dim / 2, 1, n_tokens);
+    auto * rope_sin = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, head_dim / 2, 1, n_tokens);
+    ggml_set_name(rope_cos, "pred_rope_cos");
+    ggml_set_name(rope_sin, "pred_rope_sin");
+    ggml_set_input(rope_cos);
+    ggml_set_input(rope_sin);
 
     struct ggml_tensor * inp_mrope_pos = nullptr;
     if (use_code_pred_mrope) {
@@ -455,13 +475,9 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
                                    head_dim, mrope_sections, GGML_ROPE_TYPE_MROPE, 0,
                                    rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         } else {
-            Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr,
-                                 head_dim, GGML_ROPE_TYPE_NEOX, 0,
-                                 rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            Qcur = predictor_neox(ctx0, Qcur, rope_cos, rope_sin);
 
-            Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr,
-                                 head_dim, GGML_ROPE_TYPE_NEOX, 0,
-                                 rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+            Kcur = predictor_neox(ctx0, Kcur, rope_cos, rope_sin);
         }
 
         struct ggml_tensor * k_cache = impl->state.code_pred_cache.k_cache[il];
