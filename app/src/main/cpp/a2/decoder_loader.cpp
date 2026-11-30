@@ -5,6 +5,7 @@
 #include "ggml-cpu.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <vector>
@@ -412,6 +413,24 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
         if (!state.backend_cpu) {
             error_msg = "Failed to initialize CPU fallback backend for AudioTokenizerDecoder";
             return false;
+        }
+    }
+
+    // A2.22: observe the actual weight buffer, not merely the requested backend.
+    if (model.buffer) {
+        const auto buft = ggml_backend_buffer_get_type(model.buffer);
+        if (const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(trace, "a")) {
+                std::fprintf(f, "A222_DECODER_WEIGHTS buffer=%s bytes=%zu host=%d usage=%d primary=%s primary_compatible=%d cpu_compatible=%d\n",
+                    ggml_backend_buffer_name(model.buffer),
+                    ggml_backend_buffer_get_size(model.buffer),
+                    int(ggml_backend_buffer_is_host(model.buffer)),
+                    int(ggml_backend_buffer_get_usage(model.buffer)),
+                    device_name,
+                    int(ggml_backend_supports_buft(state.backend, buft)),
+                    int(state.backend_cpu && ggml_backend_supports_buft(state.backend_cpu, buft)));
+                std::fclose(f);
+            }
         }
     }
 
