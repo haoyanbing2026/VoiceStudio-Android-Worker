@@ -49,14 +49,22 @@ static ggml_tensor * predictor_standard_attention(ggml_context * ctx,
     inspect("pred_v", v);
     auto * scores = ggml_mul_mat(ctx, k, q);
     inspect("pred_qk", scores);
-    scores = ggml_scale(ctx, scores, scale);
+    const char * fused_softmax = std::getenv("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX");
+    const bool use_fused = fused_softmax && fused_softmax[0] == '1' &&
+        fused_softmax[1] == '\0' && !std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE");
     if (mask) {
         mask = ggml_cont(ctx, mask->type == GGML_TYPE_F32 ? mask : ggml_cast(ctx, mask, GGML_TYPE_F32));
         inspect("pred_mask", mask);
-        scores = ggml_add(ctx, scores, mask);
     }
-    inspect("pred_masked_scores", scores);
-    auto * weights = ggml_soft_max(ctx, scores);
+    ggml_tensor * weights = nullptr;
+    if (use_fused) {
+        weights = ggml_soft_max_ext(ctx, scores, mask, scale, 0.0f);
+    } else {
+        scores = ggml_scale(ctx, scores, scale);
+        if (mask) scores = ggml_add(ctx, scores, mask);
+        inspect("pred_masked_scores", scores);
+        weights = ggml_soft_max(ctx, scores);
+    }
     inspect("pred_softmax", weights);
     auto * vt = ggml_cont(ctx, ggml_transpose(ctx, v));
     auto * result = ggml_mul_mat(ctx, vt, weights);
