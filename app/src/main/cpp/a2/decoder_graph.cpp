@@ -136,7 +136,21 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     struct ggml_tensor * latent = ggml_reshape_3d(ctx0, latent_cont, n_frames, cfg.hidden_dim, 1);
     ggml_set_name(latent, "vq_output");
 
-    struct ggml_tensor * latent_for_conv = ggml_cont(ctx0, latent);
+    // A2.21: optional removal of the copy after a contiguous reshape.
+    // Keep the original materialization for numerical probes and default runs.
+    const char * skip_copy = std::getenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY");
+    const bool reuse_latent = skip_copy && skip_copy[0] == '1' && skip_copy[1] == '\0' &&
+        !std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE") && ggml_is_contiguous(latent);
+    struct ggml_tensor * latent_for_conv = reuse_latent ? latent : ggml_cont(ctx0, latent);
+    if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+        if (*path) {
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A221_LATENT_COPY skipped=%d bytes=%zu\n",
+                    (int)reuse_latent, ggml_nbytes(latent));
+                std::fclose(f);
+            }
+        }
+    }
     struct ggml_tensor * latent_padded = ggml_pad_ext(ctx0, latent_for_conv, 2, 0, 0, 0, 0, 0, 0, 0);
     struct ggml_tensor * cur = ggml_conv_1d(ctx0, as_f16_conv_weight(ctx0, model.pre_conv_w), latent_padded, 1, 0, 1);
     if (model.pre_conv_b) {
