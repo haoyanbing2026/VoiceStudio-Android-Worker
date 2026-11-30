@@ -679,11 +679,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun probeInterruptedCodecCpu() = runCodecRecovery(true, true)
 
     fun benchmarkDecoderCpu() = runCodecRecovery(true, true, true)
+    fun benchmarkDecoderCpuMatmul() = runCodecRecovery(true, false, true, false, "MUL_MAT")
+    fun benchmarkDecoderCpuIm2col() = runCodecRecovery(true, false, true, false, "IM2COL")
+    fun benchmarkDecoderCpuTranspose() = runCodecRecovery(true, false, true, false, "CONV_TRANSPOSE_1D")
     fun benchmarkDecoderVulkan() = runCodecRecovery(true, false, true)
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
 
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
-                                 benchmark: Boolean = false, deepProfile: Boolean = false) {
+                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "") {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val audit = readIclAudit() ?: run {
             _uiState.update { it.copy(status = "Recovery unavailable", error = "No previous task audit found") }
@@ -735,6 +738,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         native.setCpuThreads(selectedCpuThreadCount())
                         android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_CPU_OP", cpuOp, true)
+                        File(path + ".stages").appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", path + ".stages", true)
                         try {
                             if (probe) {
@@ -780,6 +785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } finally {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_PROFILE")
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_CPU_OP")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_THREADS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                         }
@@ -2614,6 +2620,12 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder CPU") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderVulkan,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder Vulkan") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderCpuMatmul,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU MUL_MAT") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderCpuIm2col,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU IM2COL") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderCpuTranspose,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU CONV_TRANSPOSE_1D") }
         OutlinedButton(onClick = viewModel::profileDecoderVulkan,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Profile Decoder Vulkan (deep)") }
         OutlinedButton(onClick = viewModel::probeInterruptedCodecCpu,
