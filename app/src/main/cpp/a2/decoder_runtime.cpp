@@ -1,3 +1,4 @@
+#include "gguf_loader.h"
 #include "audio_tokenizer_decoder.h"
 #include "decoder/decoder_state_internal.h"
 
@@ -53,6 +54,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         return false;
     }
 
+    // Restore the configured baseline on every exit, including early errors.
+    struct A221ThreadRestore {
+        ggml_backend_t backend = nullptr;
+        ggml_backend_set_n_threads_t setter = nullptr;
+        int baseline = 0;
+        ~A221ThreadRestore() {
+            if (backend && setter) setter(backend, baseline);
+        }
+    } thread_restore;
+
     // A2.21: opt-in decoder-local CPU thread override, including Vulkan fallback.
     // Default leaves the existing backend configuration untouched.
     if (const char * value = std::getenv("VOICESTUDIO_DECODER_THREADS")) {
@@ -66,6 +77,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 auto setter = reg ? (ggml_backend_set_n_threads_t)
                     ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : nullptr;
                 if (setter) {
+                    thread_restore.backend = cpu;
+                    thread_restore.setter = setter;
+                    thread_restore.baseline = get_cpu_thread_count();
                     setter(cpu, (int)threads);
                     decoder_stage("A221_DECODER_THREADS_SET", (int)threads);
                 } else {
