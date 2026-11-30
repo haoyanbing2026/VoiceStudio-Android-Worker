@@ -151,6 +151,24 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             error_msg = "Missing independent decoder readback node";
             return false;
         }
+        // Experimental single-op-family CPU placement. Default is automatic.
+        // Only materialized compute nodes are eligible; preserve view ownership.
+        const char * family = std::getenv("VOICESTUDIO_DECODER_CPU_OP");
+        int selected = 0;
+        if (family && *family &&
+            (std::strcmp(family, "MUL_MAT") == 0 ||
+             std::strcmp(family, "IM2COL") == 0 ||
+             std::strcmp(family, "CONV_TRANSPOSE_1D") == 0)) {
+            for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                auto * node = ggml_graph_node(gf, i);
+                if (node == output || node->view_src || node->buffer ||
+                    std::strcmp(ggml_op_name(node->op), family) != 0) continue;
+                if (!ggml_backend_supports_op(state.backend_cpu, node)) continue;
+                ggml_backend_sched_set_tensor_backend(state.sched, node, state.backend_cpu);
+                ++selected;
+            }
+            decoder_stage("A221_CPU_OP_PINNED", selected);
+        }
         ggml_backend_sched_set_tensor_backend(state.sched, output, state.backend_cpu);
         decoder_stage("OUTPUT_HOST_ASSIGNED", n_frames);
     }
