@@ -252,6 +252,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 }
             }
             if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A221_DECODER_SCHED splits=%d copy_slots=%d backends=%d\n",
+                    ggml_backend_sched_get_n_splits(state.sched),
+                    ggml_backend_sched_get_n_copies(state.sched),
+                    ggml_backend_sched_get_n_backends(state.sched));
+                for (int b = 0; b < ggml_backend_sched_get_n_backends(state.sched); ++b) {
+                    auto backend = ggml_backend_sched_get_backend(state.sched, b);
+                    std::fprintf(f, "A221_DECODER_BUFFER backend=%s reserved_bytes=%zu\n",
+                        ggml_backend_name(backend),
+                        ggml_backend_sched_get_buffer_size(state.sched, backend));
+                }
                 std::fprintf(f, "A221_DECODER_GRAPH frames=%d nodes=%d cross_edges=%llu logical_cross_bytes=%llu\n",
                     n_frames, ggml_graph_n_nodes(gf), cross_edges, cross_bytes);
                 for (int op = 0; op < GGML_OP_COUNT; ++op) {
