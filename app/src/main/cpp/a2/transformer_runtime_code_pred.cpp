@@ -5,6 +5,7 @@
 #include "transformer/transformer_sampling.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -37,7 +38,35 @@ struct PredictorScratch {
     std::vector<uint8_t> zero_bytes;
 };
 thread_local PredictorScratch predictor_scratch;
+// Aggregate only; no per-codebook file writes for performance metrics.
+struct PredictorPerf {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start{};
+    double ms[4]{};
+    unsigned count[4]{};
+    int active = -1;
+    void begin(int i) { active = i; start = Clock::now(); }
+    void end(int i) {
+        if (active != i) return;
+        ms[i] += std::chrono::duration<double, std::milli>(Clock::now()-start).count();
+        ++count[i]; active = -1;
+    }
+};
+thread_local PredictorPerf predictor_perf;
 void vs_gpu_stage(const char * stage) {
+    if (std::strncmp(stage, "code_pred", 9) == 0) {
+        const char * p = std::strchr(stage, ' ');
+        if (p) {
+            ++p;
+            if (!std::strcmp(p, "BUILD_BEGIN")) predictor_perf.begin(0);
+            else if (!std::strcmp(p, "BUILD_END")) predictor_perf.end(0);
+            else if (!std::strcmp(p, "ALLOC_BEGIN")) predictor_perf.begin(1);
+            else if (!std::strcmp(p, "ALLOC_END_UPLOAD_BEGIN")) { predictor_perf.end(1); predictor_perf.begin(2); }
+            else if (!std::strcmp(p, "UPLOAD_END")) predictor_perf.end(2);
+            else if (!std::strcmp(p, "COMPUTE_BEGIN")) predictor_perf.begin(3);
+            else if (!std::strcmp(p, "COMPUTE_SYNC_END_READ_BEGIN")) predictor_perf.end(3);
+        }
+    }
     // High-frequency tracing is opt-in after first-frame diagnosis.
     if (!std::getenv("VOICESTUDIO_VERBOSE_TRANSFORMER_TRACE") &&
         (std::strncmp(stage, "step ", 5) == 0 || std::strncmp(stage, "code_pred", 9) == 0)) return;
@@ -53,6 +82,17 @@ void vs_gpu_stage(const char * stage) {
 }
 
 namespace qwen3_tts {
+void a219_predictor_perf_reset() { predictor_perf = {}; }
+void a219_predictor_perf_flush() {
+    const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+    if (!path) return;
+    if (FILE * f = std::fopen(path, "a")) {
+        std::fprintf(f, "A219_PREDICTOR_PERF build_ms=%.3f alloc_ms=%.3f upload_ms=%.3f compute_sync_ms=%.3f build_count=%u alloc_count=%u upload_count=%u compute_count=%u incomplete_stage=%d\n",
+            predictor_perf.ms[0], predictor_perf.ms[1], predictor_perf.ms[2], predictor_perf.ms[3],
+            predictor_perf.count[0], predictor_perf.count[1], predictor_perf.count[2], predictor_perf.count[3], predictor_perf.active);
+        std::fclose(f);
+    }
+}
 
 namespace {
 
