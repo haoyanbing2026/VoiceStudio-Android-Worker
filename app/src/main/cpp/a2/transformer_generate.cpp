@@ -82,25 +82,16 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         ggml_backend_t backend = nullptr;
         ggml_backend_set_n_threads_t setter = nullptr;
         int baseline = 0;
+        int requested = 0;
+        void suspend() { if (backend && setter) setter(backend, baseline); }
+        void resume() { if (backend && setter) setter(backend, requested); }
         ~A221ThreadRestore() {
             if (backend && setter) setter(backend, baseline);
         }
     } thread_restore;
 
-    // A2.21: opt-in generation-local CPU thread override.
-    // Streaming callbacks may decode on the same shared CPU backend.
-    // Do not override generation threads in that mode until nested ownership is tracked.
-    if (frame_callback && std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
-        if (const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
-            if (*trace) {
-                if (FILE * f = std::fopen(trace, "a")) {
-                    std::fprintf(f, "A221_GENERATION_THREADS_STREAMING_BASELINE\n");
-                    std::fclose(f);
-                }
-            }
-        }
-    }
-    if (const char * value = frame_callback ? nullptr : std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
+    // A2.22: suspend generation override during synchronous frame callbacks.
+    if (const char * value = std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
         char * end = nullptr;
         const long threads = std::strtol(value, &end, 10);
         if (end != value && *end == '\0' && threads >= 1 && threads <= 64) {
@@ -117,6 +108,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                     thread_restore.backend = cpu;
                     thread_restore.setter = setter;
                     thread_restore.baseline = get_cpu_thread_count();
+                    thread_restore.requested = (int)threads;
                     setter(cpu, (int)threads);
                     status = "SET";
                 }
@@ -421,10 +413,15 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
             for (int cb = 0; cb < cfg.n_codebooks; ++cb) {
                 output.push_back(frame_codes[cb]);
             }
-            if (frame_callback && !(*frame_callback)(frame_codes.data(), cfg.n_codebooks,
-                                                     (int32_t) generated_cb0_tokens.size() - 1)) {
-                error_msg_ = "Generation aborted by frame callback";
-                return false;
+            if (frame_callback) {
+                thread_restore.suspend();
+                const bool keep_going = (*frame_callback)(frame_codes.data(), cfg.n_codebooks,
+                                                     (int32_t) generated_cb0_tokens.size() - 1);
+                if (!keep_going) {
+                    error_msg_ = "Generation aborted by frame callback";
+                    return false;
+                }
+                thread_restore.resume();
             }
         }
 
