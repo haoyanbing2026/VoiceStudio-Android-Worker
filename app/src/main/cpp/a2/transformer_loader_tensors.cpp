@@ -414,8 +414,16 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
     std::vector<uint8_t> read_buf;
     const bool device_buffer = !ggml_backend_buffer_is_host(impl->model.buffer);
     auto upload = [&](ggml_tensor * tensor, const void * src, size_t bytes) -> bool {
+        // Upload through the owning tensor to avoid backend-specific view offset handling.
+        ggml_tensor * target = tensor->view_src ? tensor->view_src : tensor;
+        const size_t base = tensor->view_src ? tensor->view_offs : 0;
+        if (base > ggml_nbytes(target) || bytes > ggml_nbytes(target) - base ||
+            bytes != ggml_nbytes(tensor)) {
+            error_msg = "Invalid transformer weight upload range: " + std::string(ggml_get_name(tensor));
+            return false;
+        }
         if (!device_buffer) {
-            ggml_backend_tensor_set(tensor, src, 0, bytes);
+            ggml_backend_tensor_set(target, src, base, bytes);
             return true;
         }
         constexpr size_t block = 64 * 1024;
@@ -423,9 +431,9 @@ bool transformer_internal::ops::load_tensor_data(TTSTransformer & self, const st
         std::vector<uint8_t> check(block);
         for (size_t pos = 0; pos < bytes; pos += block) {
             const size_t len = std::min(block, bytes - pos);
-            ggml_backend_tensor_set(tensor, data + pos, pos, len);
+            ggml_backend_tensor_set(target, data + pos, base + pos, len);
             ggml_backend_synchronize(backend);
-            ggml_backend_tensor_get(tensor, check.data(), pos, len);
+            ggml_backend_tensor_get(target, check.data(), base + pos, len);
             if (memcmp(data + pos, check.data(), len) != 0) {
                 error_msg = "Transformer device weight verification failed: " +
                     std::string(ggml_get_name(tensor)) + " offset=" + std::to_string(pos);
