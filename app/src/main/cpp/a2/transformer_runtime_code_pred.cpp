@@ -14,6 +14,23 @@
 #include <cstdlib>
 #include <unistd.h>
 namespace {
+// Per-thread immutable position table, rebuilt only when model RoPE parameters change.
+struct PredictorRopeTable {
+    int half = 0;
+    double theta = 0;
+    std::vector<float> c, sn;
+    void ensure(int h, double t) {
+        if (half == h && theta == t && !c.empty()) return;
+        half = h; theta = t;
+        c.resize(16 * h); sn.resize(16 * h);
+        for (int n = 0; n < 16; ++n) for (int d = 0; d < h; ++d) {
+            const double angle = n * std::pow(t, -(double)d / h);
+            c[n * h + d] = std::cos(angle);
+            sn[n * h + d] = std::sin(angle);
+        }
+    }
+};
+thread_local PredictorRopeTable predictor_rope_table;
 void vs_gpu_stage(const char * stage) {
     // High-frequency tracing is opt-in after first-frame diagnosis.
     if (!std::getenv("VOICESTUDIO_VERBOSE_TRANSFORMER_TRACE") &&
@@ -487,14 +504,9 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             auto * rs = ggml_graph_get_tensor(gf, "pred_rope_sin");
             if (rc && rs) {
                 const int half = rc->ne[0];
-                std::vector<float> c(half * 2), sn(half * 2);
-                for (int n = 0; n < 2; ++n) for (int d = 0; d < half; ++d) {
-                    const double angle = (0 + n) * std::pow((double)cfg.code_pred_rope_theta, -(double)d / half);
-                    c[n * half + d] = std::cos(angle);
-                    sn[n * half + d] = std::sin(angle);
-                }
-                ggml_backend_tensor_set(rc, c.data(), 0, c.size() * sizeof(float));
-                ggml_backend_tensor_set(rs, sn.data(), 0, sn.size() * sizeof(float));
+                predictor_rope_table.ensure(half, (double)cfg.code_pred_rope_theta);
+                ggml_backend_tensor_set(rc, predictor_rope_table.c.data() + (0) * half, 0, 2 * half * sizeof(float));
+                ggml_backend_tensor_set(rs, predictor_rope_table.sn.data() + (0) * half, 0, 2 * half * sizeof(float));
             }
         }
 
@@ -693,14 +705,9 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
             auto * rs = ggml_graph_get_tensor(gf, "pred_rope_sin");
             if (rc && rs) {
                 const int half = rc->ne[0];
-                std::vector<float> c(half * 1), sn(half * 1);
-                for (int n = 0; n < 1; ++n) for (int d = 0; d < half; ++d) {
-                    const double angle = (n_past + n) * std::pow((double)cfg.code_pred_rope_theta, -(double)d / half);
-                    c[n * half + d] = std::cos(angle);
-                    sn[n * half + d] = std::sin(angle);
-                }
-                ggml_backend_tensor_set(rc, c.data(), 0, c.size() * sizeof(float));
-                ggml_backend_tensor_set(rs, sn.data(), 0, sn.size() * sizeof(float));
+                predictor_rope_table.ensure(half, (double)cfg.code_pred_rope_theta);
+                ggml_backend_tensor_set(rc, predictor_rope_table.c.data() + (n_past) * half, 0, 1 * half * sizeof(float));
+                ggml_backend_tensor_set(rs, predictor_rope_table.sn.data() + (n_past) * half, 0, 1 * half * sizeof(float));
             }
         }
 
