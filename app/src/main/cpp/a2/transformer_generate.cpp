@@ -88,7 +88,19 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
     } thread_restore;
 
     // A2.21: opt-in generation-local CPU thread override.
-    if (const char * value = std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
+    // Streaming callbacks may decode on the same shared CPU backend.
+    // Do not override generation threads in that mode until nested ownership is tracked.
+    if (frame_callback && std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
+        if (const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (*trace) {
+                if (FILE * f = std::fopen(trace, "a")) {
+                    std::fprintf(f, "A221_GENERATION_THREADS_STREAMING_BASELINE\n");
+                    std::fclose(f);
+                }
+            }
+        }
+    }
+    if (const char * value = frame_callback ? nullptr : std::getenv("VOICESTUDIO_GENERATION_THREADS")) {
         char * end = nullptr;
         const long threads = std::strtol(value, &end, 10);
         if (end != value && *end == '\0' && threads >= 1 && threads <= 64) {
