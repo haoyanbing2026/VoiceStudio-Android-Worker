@@ -418,6 +418,13 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
 
     // A2.22: observe the actual weight buffer, not merely the requested backend.
     if (model.buffer) {
+        // Opt-in only: seed scheduler placement from actual model weights.
+        const char * mark = std::getenv("VOICESTUDIO_DECODER_MARK_WEIGHTS");
+        if (mark && std::strcmp(mark, "1") == 0 &&
+            device && ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_CPU &&
+            ggml_backend_supports_buft(state.backend, ggml_backend_buffer_get_type(model.buffer))) {
+            ggml_backend_buffer_set_usage(model.buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        }
         const auto buft = ggml_backend_buffer_get_type(model.buffer);
         if (const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
             if (FILE * f = std::fopen(trace, "a")) {
