@@ -199,6 +199,48 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     }
     timing.graph_alloc_ms = now_ms() - t_alloc_start;
 
+    // A2.21.2: metadata-only operator placement and cross-backend dependencies.
+    // No tensor readback, graph mutation or additional GPU synchronization.
+    if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+        if (*path) {
+            unsigned counts[GGML_OP_COUNT][3] = {};
+            unsigned long long bytes[GGML_OP_COUNT][3] = {};
+            unsigned long long cross_edges = 0, cross_bytes = 0;
+            for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                auto * t = ggml_graph_node(gf, i);
+                auto backend = ggml_backend_sched_get_tensor_backend(state.sched, t);
+                auto dev = backend ? ggml_backend_get_device(backend) : nullptr;
+                int kind = !dev ? 2 : ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : 1;
+                int op = (int)t->op;
+                if (op >= 0 && op < GGML_OP_COUNT) {
+                    ++counts[op][kind];
+                    bytes[op][kind] += ggml_nbytes(t);
+                }
+                for (int j = 0; j < GGML_MAX_SRC; ++j) {
+                    auto * src = t->src[j];
+                    if (!src) continue;
+                    auto source = ggml_backend_sched_get_tensor_backend(state.sched, src);
+                    if (source && backend && source != backend) {
+                        ++cross_edges;
+                        cross_bytes += ggml_nbytes(src);
+                    }
+                }
+            }
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A221_DECODER_GRAPH frames=%d nodes=%d cross_edges=%llu logical_cross_bytes=%llu\n",
+                    n_frames, ggml_graph_n_nodes(gf), cross_edges, cross_bytes);
+                for (int op = 0; op < GGML_OP_COUNT; ++op) {
+                    if (!(counts[op][0] || counts[op][1] || counts[op][2])) continue;
+                    std::fprintf(f, "A221_DECODER_OP %s cpu=%u noncpu=%u unknown=%u cpu_output_bytes=%llu noncpu_output_bytes=%llu unknown_output_bytes=%llu\n",
+                        ggml_op_name((ggml_op)op), counts[op][0], counts[op][1], counts[op][2],
+                        bytes[op][0], bytes[op][1], bytes[op][2]);
+                }
+                std::fclose(f);
+            }
+        }
+    }
+
+
     decoder_stage("INPUT_UPLOAD_BEGIN", n_frames);
     const int64_t t_upload_start = now_ms();
     if ((int32_t) codebook_input_bufs.size() != cfg.n_codebooks) {
