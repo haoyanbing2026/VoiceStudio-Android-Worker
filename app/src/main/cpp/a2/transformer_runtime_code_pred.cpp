@@ -483,6 +483,19 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         if (inp_pos) {
             int32_t positions[2] = {0, 1};
             ggml_backend_tensor_set(inp_pos, positions, 0, 2 * sizeof(int32_t));
+            auto * rc = ggml_graph_get_tensor(gf, "pred_rope_cos");
+            auto * rs = ggml_graph_get_tensor(gf, "pred_rope_sin");
+            if (rc && rs) {
+                const int half = rc->ne[0];
+                std::vector<float> c(half * 2), sn(half * 2);
+                for (int n = 0; n < 2; ++n) for (int d = 0; d < half; ++d) {
+                    const double angle = (0 + n) * std::pow((double)cfg.code_pred_rope_theta, -(double)d / half);
+                    c[n * half + d] = std::cos(angle);
+                    sn[n * half + d] = std::sin(angle);
+                }
+                ggml_backend_tensor_set(rc, c.data(), 0, c.size() * sizeof(float));
+                ggml_backend_tensor_set(rs, sn.data(), 0, sn.size() * sizeof(float));
+            }
         }
 
         struct ggml_tensor * inp_mrope_pos = ggml_graph_get_tensor(gf, "inp_mrope_pos");
@@ -676,6 +689,19 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         if (inp_pos) {
             int32_t pos = n_past;
             ggml_backend_tensor_set(inp_pos, &pos, 0, sizeof(int32_t));
+            auto * rc = ggml_graph_get_tensor(gf, "pred_rope_cos");
+            auto * rs = ggml_graph_get_tensor(gf, "pred_rope_sin");
+            if (rc && rs) {
+                const int half = rc->ne[0];
+                std::vector<float> c(half * 1), sn(half * 1);
+                for (int n = 0; n < 1; ++n) for (int d = 0; d < half; ++d) {
+                    const double angle = (n_past + n) * std::pow((double)cfg.code_pred_rope_theta, -(double)d / half);
+                    c[n * half + d] = std::cos(angle);
+                    sn[n * half + d] = std::sin(angle);
+                }
+                ggml_backend_tensor_set(rc, c.data(), 0, c.size() * sizeof(float));
+                ggml_backend_tensor_set(rs, sn.data(), 0, sn.size() * sizeof(float));
+            }
         }
 
         struct ggml_tensor * inp_mrope_pos = ggml_graph_get_tensor(gf, "inp_mrope_pos");
