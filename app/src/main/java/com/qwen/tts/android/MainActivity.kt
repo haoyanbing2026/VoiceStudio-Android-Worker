@@ -2636,6 +2636,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
     val auditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         uri -> if (uri != null) viewModel.exportModelAudit(uri)
     }
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Performance") }
+    var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2643,12 +2645,47 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (tab in listOf("Models", "Performance", "Maintenance")) {
+                FilterChip(selected = section == tab, onClick = { section = tab }, label = { Text(tab) })
+            }
+        }
+        when (section) {
+            "Models" -> {
         ModelPanel(
             state = state,
             onDownload = viewModel::downloadModel,
             onModelChange = viewModel::selectModel,
             onLoad = viewModel::loadModel,
         )
+        RuntimePanel(
+            state = state,
+            onCpuThreadsChange = viewModel::updateCpuThreads,
+            onBackendChange = viewModel::selectBackend,
+        )
+            }
+            "Performance" -> {
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Latest decoder test", style = MaterialTheme.typography.titleMedium)
+                        Text(state.decoderTestName.ifBlank { "No test yet" })
+                        Text(state.decoderTestState, style = MaterialTheme.typography.headlineSmall)
+                        Text("Elapsed: ${state.decoderTestElapsedMillis / 1000} s")
+                        if (state.decoderTestMessage.isNotBlank()) Text(state.decoderTestMessage)
+                        if (state.decoderTestState == "RUNNING") LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderMarkWeights,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU weight placement") }
+        OutlinedButton(
+            onClick = { auditLauncher.launch("voicestudio-model-audit.json") },
+            enabled = state.modelReady && !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Export model + voice diagnostics") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderCpu,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder CPU") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderVulkan,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder Vulkan") }
         Text("A2.21 CPU phase threads (0 = Auto)")
         OutlinedButton(
             onClick = { viewModel.updatePhaseThreads((state.generationThreads + 1) % 9, state.decoderThreads) },
@@ -2664,6 +2701,10 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental 2 + 6") }
         OutlinedButton(onClick = { viewModel.updatePhaseThreads(0, 0) },
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Restore Auto") }
+                OutlinedButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (advanced) "Hide advanced diagnostics" else "Show advanced diagnostics")
+                }
+                if (advanced) {
         Text("A2.20 experimental Predictor optimizations")
         for (key in listOf("QKV", "FFN", "SOFTMAX")) {
             OutlinedButton(
@@ -2687,40 +2728,14 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             else -> null
         }
         referenceAuditBlocked?.let { Text(it) }
-        OutlinedButton(
-            onClick = { auditLauncher.launch("voicestudio-model-audit.json") },
-            enabled = state.modelReady && !state.busy && !state.downloading,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Export model + voice diagnostics") }
-        OutlinedButton(
-            onClick = { backupLauncher.launch("voicestudio-model-backup.zip") },
-            enabled = state.modelReady && !state.busy && !state.downloading,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Back up models locally") }
-        OutlinedButton(
-            onClick = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
-            enabled = !state.busy && !state.downloading,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Restore models from backup") }
-        Text(state.status)
-        state.error?.let { Text(it) }
         OutlinedButton(onClick = viewModel::runTalkerProbe,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Run 3-frame transformer probe (selected backend)") }
-        OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
-            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
-        Text("A2.21 Decoder-only benchmarks (saved codec)")
-        OutlinedButton(onClick = viewModel::benchmarkDecoderCpu,
-            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder CPU") }
-        OutlinedButton(onClick = viewModel::benchmarkDecoderVulkan,
-            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Benchmark Decoder Vulkan") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderCpuMatmul,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU MUL_MAT") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderCpuIm2col,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU IM2COL") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderCpuTranspose,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental CPU CONV_TRANSPOSE_1D") }
-        OutlinedButton(onClick = viewModel::benchmarkDecoderMarkWeights,
-            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU weight placement") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderSkipCopy,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental skip latent copy") }
         OutlinedButton(onClick = viewModel::profileDecoderVulkan,
@@ -2735,15 +2750,29 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Listen to Vulkan probe") }
         OutlinedButton(onClick = viewModel::stopAudio,
             enabled = state.playing, modifier = Modifier.fillMaxWidth()) { Text("Stop playback") }
+                }
+            }
+            else -> {
+        OutlinedButton(
+            onClick = { backupLauncher.launch("voicestudio-model-backup.zip") },
+            enabled = state.modelReady && !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Back up models locally") }
+        OutlinedButton(
+            onClick = { restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+            enabled = !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Restore models from backup") }
+        OutlinedButton(onClick = viewModel::recoverInterruptedAudio,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Recover interrupted audio on CPU") }
         OutlinedButton(onClick = { sessionBackupLauncher.launch("voicestudio-session.zip") },
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Back up settings + reference audio") }
         OutlinedButton(onClick = { sessionRestoreLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Restore settings + reference audio") }
-        RuntimePanel(
-            state = state,
-            onCpuThreadsChange = viewModel::updateCpuThreads,
-            onBackendChange = viewModel::selectBackend,
-        )
+            }
+        }
+        if (state.busy && state.decoderTestState != "RUNNING") Text(state.status)
+        if (state.decoderTestState != "FAILED") state.error?.let { Text(it) }
     }
 }
 
