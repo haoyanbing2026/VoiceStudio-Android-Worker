@@ -261,6 +261,8 @@ data class QwenTtsUiState(
     val cpuThreads: Int = 0,
     val selectedCpuThreads: Int = 0,
     val predictorFusions: Set<String> = emptySet(),
+    val generationThreads: Int = 0,
+    val decoderThreads: Int = 0,
     val selectedLanguageId: Int = 2050,
     val tokenizeMillis: Long = 0,
     val encodeMillis: Long = 0,
@@ -1109,6 +1111,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeBackendName = null, error = null, status = "Predictor options changed; load model") }
     }
 
+    fun updatePhaseThreads(generation: Int, decoder: Int) {
+        if (_uiState.value.busy || _uiState.value.downloading) return
+        if (generation !in 0..8 || decoder !in 0..8) return
+        _uiState.update { it.copy(generationThreads = generation, decoderThreads = decoder) }
+    }
+
     fun updateCpuThreads(value: Int) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(selectedCpuThreads = value, cpuThreads = value) }
@@ -1384,6 +1392,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             audit.put("runtime_cpu", org.json.JSONObject()
                                 .put("available_processors", Runtime.getRuntime().availableProcessors())
                                 .put("requested_threads", selectedCpuThreadCount())
+                                .put("generation_threads_requested", _uiState.value.generationThreads)
+                                .put("decoder_threads_requested", _uiState.value.decoderThreads)
                                 .put("native_threads", native.getCpuThreads())
                                 .put("backend", native.getActiveBackendName() ?: "unknown")
                                 .put("compiled_backend_mask", native.getCompiledBackendMask()))
@@ -1773,6 +1783,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val threads = selectedCpuThreadCount()
         native.setCpuThreads(threads)
+        android.system.Os.setenv("VOICESTUDIO_GENERATION_THREADS", _uiState.value.generationThreads.toString(), true)
+        android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
         if (!_uiState.value.loaded) {
             for (key in listOf("QKV", "FFN", "SOFTMAX")) {
                 android.system.Os.setenv("VOICESTUDIO_PREDICTOR_FUSED_" + key,
@@ -2523,6 +2535,21 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             onModelChange = viewModel::selectModel,
             onLoad = viewModel::loadModel,
         )
+        Text("A2.21 CPU phase threads (0 = Auto)")
+        OutlinedButton(
+            onClick = { viewModel.updatePhaseThreads((state.generationThreads + 1) % 9, state.decoderThreads) },
+            enabled = !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Generation Threads: " + if (state.generationThreads == 0) "Auto" else state.generationThreads.toString()) }
+        OutlinedButton(
+            onClick = { viewModel.updatePhaseThreads(state.generationThreads, (state.decoderThreads + 1) % 9) },
+            enabled = !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Decoder Threads: " + if (state.decoderThreads == 0) "Auto" else state.decoderThreads.toString()) }
+        OutlinedButton(onClick = { viewModel.updatePhaseThreads(2, 6) },
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental 2 + 6") }
+        OutlinedButton(onClick = { viewModel.updatePhaseThreads(0, 0) },
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Restore Auto") }
         Text("A2.20 experimental Predictor optimizations")
         for (key in listOf("QKV", "FFN", "SOFTMAX")) {
             OutlinedButton(
