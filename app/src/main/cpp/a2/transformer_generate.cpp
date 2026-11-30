@@ -13,6 +13,12 @@
 #include <vector>
 
 namespace qwen3_tts {
+void a219_predictor_perf_reset();
+void a219_predictor_perf_flush();
+struct A219PerfScope {
+    A219PerfScope() { a219_predictor_perf_reset(); }
+    ~A219PerfScope() { a219_predictor_perf_flush(); }
+};
 thread_local int a2_termination = 0;
 thread_local std::string a294_eos_trace;
 thread_local double a26_stage_ms[4] = {};
@@ -41,6 +47,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                               int32_t n_reference_frames,
                               int32_t n_reference_codebooks,
                               const tts_code_frame_callback_t * frame_callback) {
+    A219PerfScope a219_perf_scope;
     a2_termination = 1;
     a294_eos_trace.clear();
     for (auto & value : a26_stage_ms) value = 0;
