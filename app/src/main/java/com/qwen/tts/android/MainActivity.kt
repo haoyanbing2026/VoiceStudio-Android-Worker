@@ -268,6 +268,7 @@ data class QwenTtsUiState(
     val decoderTestStage: String = "",
     val decoderTestElapsedMillis: Long = 0,
     val decoderTestMessage: String = "",
+    val decoderTestMetrics: String = "",
     val selectedLanguageId: Int = 2050,
     val tokenizeMillis: Long = 0,
     val encodeMillis: Long = 0,
@@ -362,7 +363,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         decoderTestPrefs.edit().putString("state", state.decoderTestState)
             .putString("name", state.decoderTestName).putString("stage", state.decoderTestStage)
-            .putLong("elapsed_ms", state.decoderTestElapsedMillis).putString("message", state.decoderTestMessage).commit()
+            .putLong("elapsed_ms", state.decoderTestElapsedMillis).putString("message", state.decoderTestMessage)
+            .putString("metrics", state.decoderTestMetrics).commit()
     }
 
     init {
@@ -371,6 +373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             decoderTestName = decoderTestPrefs.getString("name", "") ?: "",
             decoderTestStage = decoderTestPrefs.getString("stage", "") ?: "",
             decoderTestElapsedMillis = decoderTestPrefs.getLong("elapsed_ms", 0),
+            decoderTestMetrics = decoderTestPrefs.getString("metrics", "") ?: "",
             decoderTestMessage = if (previousTest == "RUNNING") "Previous test ended without a terminal result" else decoderTestPrefs.getString("message", "") ?: "") }
         if (previousTest == "RUNNING") saveDecoderTestState()
         val threads = preferredCpuThreadCount()
@@ -731,7 +734,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                  benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         val testName = if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
-        _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "") }
+        _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "", decoderTestMetrics = "") }
         val testId = java.util.UUID.randomUUID().toString()
         val testDir = File(getApplication<Application>().filesDir, "decoder-tests")
         testDir.mkdirs()
@@ -874,6 +877,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             ticker.cancel()
+            val metrics = withContext(Dispatchers.IO) {
+                runCatching { stageFile.readLines().filter { line -> listOf("A221_DECODER_GRAPH", "A221_DECODER_BENCHMARK", "A222_WAVE_STATS", "A222_WAVE_GATE").any { line.startsWith(it + " ") } }.joinToString("\n") }.getOrDefault("")
+            }
+            _uiState.update { it.copy(decoderTestMetrics = metrics) }
             stageFile.appendText("\nTEST_NATIVE_RESULT success=${result.isSuccess} elapsed_ms=${SystemClock.elapsedRealtime() - started} error=${result.exceptionOrNull()?.message ?: ""}\n")
             result.fold(onSuccess = { audio ->
                 if (probe) {
@@ -2669,10 +2676,45 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Latest decoder test", style = MaterialTheme.typography.titleMedium)
                         Text(state.decoderTestName.ifBlank { "No test yet" })
-                        Text(state.decoderTestState, style = MaterialTheme.typography.headlineSmall)
-                        Text("Elapsed: ${state.decoderTestElapsedMillis / 1000} s")
+                        val statusLabel = when (state.decoderTestState) {
+                            "RUNNING" -> "RUNNING · 正在测试"
+                            "SUCCESS" -> "SUCCESS · 测试成功"
+                            "FAILED" -> "FAILED · 测试失败"
+                            "INTERRUPTED" -> "INTERRUPTED · 测试中断"
+                            else -> "IDLE · 等待测试"
+                        }
+                        val statusColor = when (state.decoderTestState) {
+                            "FAILED", "INTERRUPTED" -> MaterialTheme.colorScheme.error
+                            "SUCCESS", "RUNNING" -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Text(statusLabel, color = statusColor, style = MaterialTheme.typography.headlineSmall)
+                        val seconds = state.decoderTestElapsedMillis / 1000
+                        Text("Elapsed / 耗时: %02d:%02d".format(seconds / 60, seconds % 60))
+                        if (state.decoderTestState == "RUNNING") {
+                            val stage = state.decoderTestStage
+                            Text(when {
+                                stage.contains("GRAPH_COMPUTE_BEGIN") -> "GPU/CPU graph executing · 计算图执行中"
+                                stage.contains("GRAPH_COMPUTE_END") -> "Graph returned · 计算图已返回"
+                                stage.contains("ALLOC") -> "Allocating buffers · 分配缓冲区"
+                                stage.contains("UPLOAD") -> "Uploading inputs · 上传输入"
+                                else -> "Preparing / processing · 准备或处理中"
+                            })
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
                         if (state.decoderTestMessage.isNotBlank()) Text(state.decoderTestMessage)
-                        if (state.decoderTestState == "RUNNING") LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (state.decoderTestState != "IDLE" && state.decoderTestState != "RUNNING") {
+                            val lines = state.decoderTestMetrics.lines()
+                            val bench = lines.lastOrNull { it.startsWith("A221_DECODER_BENCHMARK ") }.orEmpty()
+                            val gate = lines.lastOrNull { it.startsWith("A222_WAVE_GATE ") }.orEmpty()
+                            val graph = lines.lastOrNull { it.startsWith("A221_DECODER_GRAPH ") }.orEmpty()
+                            fun metric(line: String, key: String): String? = line.split(' ').firstOrNull { it.startsWith("$key=") }?.substringAfter('=')
+                            val millis = metric(bench, "wall_ms")?.toLongOrNull()
+                            Text("Decoder / 解码耗时: " + (millis?.let { "%.3f s".format(it / 1000.0) } ?: "Unconfirmed"))
+                            Text("Samples / 采样数: " + (metric(bench, "samples") ?: "Unconfirmed"))
+                            Text("Waveform / 波形检查: " + (metric(gate, "status") ?: "Not verified"))
+                            if (graph.isNotBlank()) Text(graph, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
         OutlinedButton(onClick = viewModel::benchmarkDecoderMarkWeights,
