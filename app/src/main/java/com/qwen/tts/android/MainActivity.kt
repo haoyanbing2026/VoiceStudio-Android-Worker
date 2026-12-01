@@ -710,6 +710,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
     fun benchmarkDecoderSkipCopy() = runCodecRecovery(true, false, true, false, "", true)
     fun benchmarkDecoderMarkWeights() = runCodecRecovery(true, false, true, markWeights = true)
+    fun benchmarkDecoderGpuStaged() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true)
 
     private fun decoderEnvironmentSnapshot(): String {
         val app = getApplication<Application>()
@@ -733,7 +734,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
                                  benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
-        val testName = if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
+        val testName = if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
         _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "", decoderTestMetrics = "") }
         val testId = java.util.UUID.randomUUID().toString()
         val testDir = File(getApplication<Application>().filesDir, "decoder-tests")
@@ -2724,6 +2725,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                         }
                     }
                 }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderGpuStaged,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU staged execution") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderMarkWeights,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU weight placement") }
         OutlinedButton(
