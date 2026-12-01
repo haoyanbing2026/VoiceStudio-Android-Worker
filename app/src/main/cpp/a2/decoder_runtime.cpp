@@ -1057,6 +1057,72 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             }
                         }
                         decoder_stage(d_ok ? "A2815_D_FEATURE_GATE_PASS" : "A2815_D_FEATURE_GATE_FAIL", n_frames);
+                        if (d_ok) {
+                            struct Dec3Mode {
+                                std::string old;
+                                bool had = false;
+                                Dec3Mode() {
+                                    if (const char * p = std::getenv("VOICESTUDIO_DECODER_DEC3_ONLY")) { old = p; had = true; }
+                                    setenv("VOICESTUDIO_DECODER_DEC3_ONLY", "1", 1);
+                                }
+                                ~Dec3Mode() {
+                                    if (had) setenv("VOICESTUDIO_DECODER_DEC3_ONLY", old.c_str(), 1);
+                                    else unsetenv("VOICESTUDIO_DECODER_DEC3_ONLY");
+                                }
+                            } emode;
+                            CResources er{nullptr, nullptr};
+                            auto * ge = decoder_internal::ops::build_graph_impl(*this, n_frames, &er.ctx);
+                            er.sched = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
+                            auto * source = ggml_graph_get_tensor(gd, "a2815_dec2_output");
+                            bool e_ok = false;
+                            if (ge && er.ctx && er.sched && source) {
+                                auto * in = ggml_graph_get_tensor(ge, "a2816_dec3_input");
+                                auto * out = ggml_graph_get_tensor(ge, "a2816_dec3_output");
+                                if (in && out && in->type == source->type && ggml_are_same_shape(in, source) && ggml_is_contiguous(source)) {
+                                    in->buffer = source->buffer;
+                                    in->data = source->data;
+                                    ggml_backend_sched_set_tensor_backend(er.sched, in, state.backend);
+                                    ggml_backend_sched_set_tensor_backend(er.sched, out, state.backend);
+                                    e_ok = ggml_backend_sched_alloc_graph(er.sched, ge) &&
+                                        in->buffer == source->buffer && in->data == source->data;
+                                    for (int i = 0; e_ok && i < ggml_graph_n_nodes(ge); ++i)
+                                        e_ok = ggml_backend_sched_get_tensor_backend(er.sched, ggml_graph_node(ge, i)) == state.backend;
+                                    decoder_stage(e_ok ? "A2816_E_GPU_BINDING_OK" : "A2816_E_GPU_BINDING_FAILED", n_frames);
+                                    for (int i = 0; e_ok && i < ggml_graph_n_nodes(ge); ++i) {
+                                        auto * node = ggml_graph_node(ge, i);
+                                        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                            if (FILE * f = std::fopen(path, "a")) {
+                                                std::fprintf(f, "A2816_E_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
+                                                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                            }
+                                        }
+                                        auto view = ggml_graph_view(ge, i, i+1);
+                                        e_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
+                                        if (e_ok) { ggml_backend_synchronize(state.backend); e_ok = health_probe(); }
+                                        if (e_ok) decoder_stage("A2816_E_NODE_HEALTH_OK", i);
+                                    }
+                                    e_ok = e_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
+                                        out->ne[0] == (int64_t)n_frames * 640 && out->ne[1] == model.dec_blocks[2].conv_t_w->ne[1] &&
+                                        out->ne[2] == 1 && out->ne[3] == 1;
+                                    if (e_ok) {
+                                        std::vector<float> values(65536);
+                                        double energy = 0;
+                                        const size_t count = ggml_nelements(out);
+                                        for (size_t off = 0; e_ok && off < count; off += values.size()) {
+                                            const size_t len = std::min(values.size(), count-off);
+                                            ggml_backend_tensor_get(out, values.data(), off*sizeof(float), len*sizeof(float));
+                                            for (size_t j=0; j<len; ++j) {
+                                                if (!std::isfinite(values[j])) { e_ok=false; break; }
+                                                energy += (double)values[j]*values[j];
+                                            }
+                                        }
+                                        e_ok = e_ok && std::isfinite(energy) && energy > 0;
+                                    }
+                                }
+                            }
+                            decoder_stage(e_ok ? "A2816_E_FEATURE_GATE_PASS" : "A2816_E_FEATURE_GATE_FAIL", n_frames);
+                        }
+
                     }
                     // CResources releases C before B is released.
                 }
