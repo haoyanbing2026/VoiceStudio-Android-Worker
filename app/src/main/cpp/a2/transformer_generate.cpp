@@ -1,4 +1,5 @@
 #include "gguf_loader.h"
+#include "ggml-cpu.h"
 #include "tts_transformer.h"
 #include "transformer/transformer_state_internal.h"
 #include "transformer/transformer_internal.h"
@@ -124,6 +125,48 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                 if (FILE * f = std::fopen(trace, "a")) {
                     std::fprintf(f, "A221_GENERATION_THREADS_%s %ld\n", status, threads);
                     std::fclose(f);
+                }
+            }
+        }
+    }
+
+    // A2.30.4: independently tune the small predictor graphs on CPU.
+    // Restore the current Talker thread count before any callback or early exit.
+    struct A2304PredictorThreads {
+        ggml_backend_t backend = nullptr;
+        ggml_backend_set_n_threads_t setter = nullptr;
+        int baseline = 0;
+        int requested = 0;
+        struct Guard {
+            const A2304PredictorThreads & cfg;
+            explicit Guard(const A2304PredictorThreads & c) : cfg(c) {
+                if (cfg.setter) cfg.setter(cfg.backend, cfg.requested);
+            }
+            ~Guard() { if (cfg.setter) cfg.setter(cfg.backend, cfg.baseline); }
+        };
+    } predictor_threads;
+    if (impl_->state.backend && ggml_backend_is_cpu(impl_->state.backend)) {
+        if (const char * value = std::getenv("VOICESTUDIO_PREDICTOR_THREADS")) {
+            char * end = nullptr;
+            const long count = std::strtol(value, &end, 10);
+            auto cpu = impl_->state.backend;
+            auto dev = ggml_backend_get_device(cpu);
+            auto reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+            auto setter = reg ? (ggml_backend_set_n_threads_t)
+                ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : nullptr;
+            const int baseline = thread_restore.backend == cpu && thread_restore.setter
+                ? thread_restore.requested : get_cpu_thread_count();
+            if (end != value && *end == '\0' && count >= 1 && count <= 64 &&
+                count != baseline && setter) {
+                predictor_threads.backend = cpu;
+                predictor_threads.setter = setter;
+                predictor_threads.baseline = baseline;
+                predictor_threads.requested = (int) count;
+                if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                    if (FILE * f = std::fopen(path, "a")) {
+                        std::fprintf(f, "A2304_PREDICTOR_THREADS requested=%ld restore=%d\n", count, baseline);
+                        std::fclose(f);
+                    }
                 }
             }
         }
@@ -393,6 +436,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         const float * predictor_hidden =
             (need_host_hidden_for_predictor && !last_hidden_.empty()) ? last_hidden_.data() : nullptr;
     { A26StageTimer stage{a26_stage_ms[2]};
+        A2304PredictorThreads::Guard predictor_thread_guard(predictor_threads);
         if (!predict_codes_autoregressive(predictor_hidden, frame_codes[0], codes_1_15,
                                           temperature, top_k, top_p,
                                           sampling.seed, &sampling.subseq, frame)) {
