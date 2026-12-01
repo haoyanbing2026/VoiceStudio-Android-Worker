@@ -71,6 +71,7 @@ struct PredictorGraphSnapshot {
     bool qkv_fusion = false;
     bool ffn_fusion = false;
     bool softmax = false;
+    bool view_elision = false;
 };
 struct PredictorGraphScope {
     const TTSTransformer * owner = nullptr;
@@ -100,7 +101,8 @@ ggml_cgraph * restore_predictor_snapshot(int slot, void * arena, size_t capacity
         s.n_ctx != n_ctx || s.n_past != n_past || s.bridge != bridge ||
         s.qkv_fusion != predictor_cpu_qkv_enabled() ||
         s.ffn_fusion != predictor_cpu_ffn_enabled() ||
-        s.softmax != predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX")) {
+        s.softmax != predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX") ||
+        s.view_elision != predictor_env_one("VOICESTUDIO_PREDICTOR_CPU_VIEW_ELISION")) {
         s = {};
         return nullptr;
     }
@@ -133,6 +135,7 @@ void capture_predictor_snapshot(int slot, ggml_context * ctx, ggml_cgraph * grap
     s.qkv_fusion = predictor_cpu_qkv_enabled();
     s.ffn_fusion = predictor_cpu_ffn_enabled();
     s.softmax = predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX");
+    s.view_elision = predictor_env_one("VOICESTUDIO_PREDICTOR_CPU_VIEW_ELISION");
     ++predictor_graph_scope.captures;
 }
 } // namespace
@@ -153,6 +156,17 @@ void a2304_predictor_graph_scope_end() {
         }
     }
     predictor_graph_scope = {};
+}
+
+// Only elide copies of contiguous CPU projection views. Keep strided
+// prefill views and the validated Vulkan path unchanged.
+static ggml_tensor * predictor_projection_cont(ggml_context * ctx, ggml_tensor * view,
+    ggml_backend_t backend) {
+    if (ggml_backend_is_cpu(backend) &&
+        predictor_env_one("VOICESTUDIO_PREDICTOR_CPU_VIEW_ELISION") &&
+        !std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE") &&
+        ggml_is_contiguous(view)) return view;
+    return ggml_cont(ctx, view);
 }
 
 // Normalize each head independently; flatten rows to avoid 3D kernel/broadcast ambiguity.
@@ -294,8 +308,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
             auto * projected = ggml_mul_mat(ctx0, packed, cur);
             auto slice = [&](ggml_tensor * weight) {
                 const size_t row = weight->view_offs / packed->nb[1];
-                return ggml_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
-                    projected->ne[1], projected->nb[1], row * projected->nb[0]));
+                return predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
+                    projected->ne[1], projected->nb[1], row * projected->nb[0]), impl->state.backend);
             };
             Qcur = slice(layer.attn_q);
             Kcur = slice(layer.attn_k);
@@ -346,11 +360,11 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
             packed_ffn->ne[1] == layer.ffn_gate->ne[1] + layer.ffn_up->ne[1]) {
             a220_fusion_graph_count(1, true);
             auto * projected_ffn = ggml_mul_mat(ctx0, packed_ffn, cur);
-            gate = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
-                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0));
-            up = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+            gate = predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0), impl->state.backend);
+            up = predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
                 layer.ffn_up->ne[1], projected_ffn->ne[1], projected_ffn->nb[1],
-                layer.ffn_gate->ne[1] * projected_ffn->nb[0]));
+                layer.ffn_gate->ne[1] * projected_ffn->nb[0]), impl->state.backend);
         } else {
             a220_fusion_graph_count(1, false);
             gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
@@ -502,8 +516,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
             auto * projected = ggml_mul_mat(ctx0, packed, cur);
             auto slice = [&](ggml_tensor * weight) {
                 const size_t row = weight->view_offs / packed->nb[1];
-                return ggml_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
-                    projected->ne[1], projected->nb[1], row * projected->nb[0]));
+                return predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
+                    projected->ne[1], projected->nb[1], row * projected->nb[0]), impl->state.backend);
             };
             Qcur = slice(layer.attn_q);
             Kcur = slice(layer.attn_k);
@@ -598,11 +612,11 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
             packed_ffn->ne[1] == layer.ffn_gate->ne[1] + layer.ffn_up->ne[1]) {
             a220_fusion_graph_count(1, true);
             auto * projected_ffn = ggml_mul_mat(ctx0, packed_ffn, cur);
-            gate = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
-                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0));
-            up = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+            gate = predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0), impl->state.backend);
+            up = predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
                 layer.ffn_up->ne[1], projected_ffn->ne[1], projected_ffn->nb[1],
-                layer.ffn_gate->ne[1] * projected_ffn->nb[0]));
+                layer.ffn_gate->ne[1] * projected_ffn->nb[0]), impl->state.backend);
         } else {
             a220_fusion_graph_count(1, false);
             gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
@@ -748,8 +762,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
             auto * projected = ggml_mul_mat(ctx0, packed, cur);
             auto slice = [&](ggml_tensor * weight) {
                 const size_t row = weight->view_offs / packed->nb[1];
-                return ggml_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
-                    projected->ne[1], projected->nb[1], row * projected->nb[0]));
+                return predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected, weight->ne[1],
+                    projected->ne[1], projected->nb[1], row * projected->nb[0]), impl->state.backend);
             };
             Qcur = slice(layer.attn_q);
             Kcur = slice(layer.attn_k);
@@ -852,11 +866,11 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
             packed_ffn->ne[1] == layer.ffn_gate->ne[1] + layer.ffn_up->ne[1]) {
             a220_fusion_graph_count(1, true);
             auto * projected_ffn = ggml_mul_mat(ctx0, packed_ffn, cur);
-            gate = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
-                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0));
-            up = ggml_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+            gate = predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
+                layer.ffn_gate->ne[1], projected_ffn->ne[1], projected_ffn->nb[1], 0), impl->state.backend);
+            up = predictor_projection_cont(ctx0, ggml_view_2d(ctx0, projected_ffn,
                 layer.ffn_up->ne[1], projected_ffn->ne[1], projected_ffn->nb[1],
-                layer.ffn_gate->ne[1] * projected_ffn->nb[0]));
+                layer.ffn_gate->ne[1] * projected_ffn->nb[0]), impl->state.backend);
         } else {
             a220_fusion_graph_count(1, false);
             gate = ggml_mul_mat(ctx0, layer.ffn_gate, cur);
