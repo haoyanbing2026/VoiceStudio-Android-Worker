@@ -210,8 +210,18 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     ggml_set_name(cur, "upsample_output");
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cur);
 
-    cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
-    ggml_set_name(cur, "dec0_isolate_pad");
+    const char * concat_pad = std::getenv("VOICESTUDIO_DEC0_CONCAT_PAD");
+    if (concat_pad && std::string(concat_pad) == "1") {
+        // Runtime must explicitly upload zeros after graph allocation.
+        auto * zeros = ggml_new_tensor_4d(ctx0, cur->type, 6, cur->ne[1], cur->ne[2], cur->ne[3]);
+        ggml_set_name(zeros, "dec0_zero_prefix");
+        ggml_set_input(zeros);
+        cur = ggml_concat(ctx0, zeros, cur, 0);
+        ggml_set_name(cur, "dec0_isolate_concat");
+    } else {
+        cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
+        ggml_set_name(cur, "dec0_isolate_pad");
+    }
     auto * dec0_weight = as_f16_conv_weight(ctx0, model.dec0_conv_w);
     const char * dec0_chunk = std::getenv("VOICESTUDIO_DEC0_CHUNK");
     const int64_t kernel = dec0_weight->ne[0];
