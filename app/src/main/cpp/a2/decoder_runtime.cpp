@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <unistd.h>
 
 namespace qwen3_tts {
@@ -366,7 +367,21 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 return true;
             }, &profile);
     }
-    const auto compute_status = ggml_backend_sched_graph_compute(state.sched, gf);
+    ggml_status compute_status;
+    try {
+        compute_status = ggml_backend_sched_graph_compute(state.sched, gf);
+    } catch (const std::exception & e) {
+        if (profiling) ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
+        error_msg = std::string("Decoder graph exception: ") + e.what();
+        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A223_GRAPH_EXCEPTION %s\n", e.what());
+                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+            }
+        }
+        // Do not reset or retry a potentially failed Vulkan queue here.
+        throw;
+    }
     if (profiling) ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
     if (compute_status != GGML_STATUS_SUCCESS) {
         decoder_stage("GRAPH_COMPUTE_FAILED", static_cast<int>(compute_status));
