@@ -778,8 +778,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
                 decoder_stage("A289_SLICE_HEALTH_OK", i);
                 // A2.28.20: independent VQ reference using uploaded code indices.
-                if (!std::strcmp(t->name,"vq_output") && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
-                    const size_t dim=model.vq_first_codebook->ne[0], hidden=t->ne[1];
+                if ((!std::strcmp(t->name,"latent_2d") || !std::strcmp(t->name,"vq_output")) &&
+                    t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
+                    const bool channel_first=!std::strcmp(t->name,"latent_2d");
+                    const size_t dim=model.vq_first_codebook->ne[0], hidden=channel_first?t->ne[0]:t->ne[1];
                     std::vector<float> first(dim), rest(dim), row(dim), w0(dim), w1(dim);
                     double e2=0,r2=0; size_t tested=0; bool valid=true;
                     for(int frame=0;valid && frame<n_frames;frame+=std::max(1,n_frames/8)) {
@@ -800,13 +802,13 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             ggml_backend_tensor_get(p0,w0.data(),h*dim*sizeof(float),dim*sizeof(float));
                             ggml_backend_tensor_get(p1,w1.data(),h*dim*sizeof(float),dim*sizeof(float));
                             double ref=0; for(size_t k=0;k<dim;++k) ref+=(double)first[k]*w0[k]+(double)rest[k]*w1[k];
-                            float actual=0; ggml_backend_tensor_get(t,&actual,h*t->nb[1]+frame*sizeof(float),sizeof(float));
+                            float actual=0; ggml_backend_tensor_get(t,&actual,channel_first?frame*t->nb[1]+h*sizeof(float):h*t->nb[1]+frame*sizeof(float),sizeof(float));
                             double d=actual-ref; e2+=d*d;r2+=ref*ref;++tested;
                         }
                     }
                     double rel=std::sqrt(e2/std::max(r2,1e-20));
                     if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
-                        std::fprintf(f,"A2820_VQ_ORACLE status=%s tested=%zu relative_rmse=%.9g\n",!valid||!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel);
+                        std::fprintf(f,"A2821_VQ_ORACLE name=%s status=%s tested=%zu relative_rmse=%.9g\n",t->name,!valid||!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel);
                         std::fclose(f);
                     }
                 }
