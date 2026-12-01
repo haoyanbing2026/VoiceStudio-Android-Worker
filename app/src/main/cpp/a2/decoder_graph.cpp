@@ -1,6 +1,7 @@
 #include "audio_tokenizer_decoder.h"
 #include <cstdlib>
 #include <string>
+#include <vector>
 #include "decoder/decoder_state_internal.h"
 
 #include <cstdio>
@@ -218,7 +219,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         kernel > 0 && cur->ne[3] == 1 && ggml_is_contiguous(cur) &&
         out_frames > 128 && out_frames <= 4096) {
         auto * input = cur;
-        struct ggml_tensor * joined = nullptr;
+        std::vector<ggml_tensor *> blocks;
         for (int64_t start = 0; start < out_frames; start += 128) {
             const int64_t count = out_frames - start < 128 ? out_frames - start : 128;
             auto * view = ggml_view_3d(ctx0, input, count + kernel - 1,
@@ -232,9 +233,26 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
                 ggml_format_name(block->src[0], "dec0_chunk_matmul_%lld", (long long)start);
             }
             ggml_format_name(block, "dec0_chunk_%lld", (long long)start);
-            joined = joined ? ggml_concat(ctx0, joined, block, 0) : block;
+            blocks.push_back(block);
         }
-        cur = joined;
+        const size_t block_count = blocks.size();
+        while (blocks.size() > 1) {
+            size_t write = 0;
+            for (size_t read = 0; read < blocks.size(); read += 2) {
+                blocks[write++] = read + 1 < blocks.size()
+                    ? ggml_concat(ctx0, blocks[read], blocks[read + 1], 0)
+                    : blocks[read];
+            }
+            blocks.resize(write);
+        }
+        cur = blocks.front();
+        if (const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(trace, "a")) {
+                std::fprintf(f, "A224_DEC0_CHUNK applied=1 frames=%lld blocks=%zu chunk=128 join=balanced\n",
+                    (long long)out_frames, block_count);
+                std::fclose(f);
+            }
+        }
     } else {
         cur = ggml_conv_1d(ctx0, dec0_weight, cur, 1, 0, 1);
     }
