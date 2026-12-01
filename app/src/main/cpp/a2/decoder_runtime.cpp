@@ -658,7 +658,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     t->src[0] && t->src[1] && t->src[0]->ne[2]==1 && t->src[1]->ne[2]==1 &&
                     t->src[0]->ne[3]==1 && t->src[1]->ne[3]==1;
                 const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
-                if (!boundary && !fine && !projection_probe && !attention_probe) continue;
+                const bool layout_probe = t->op==GGML_OP_CONT && t->src[0] &&
+                    t->type==GGML_TYPE_F32 && t->src[0]->type==GGML_TYPE_F32;
+                if (!boundary && !fine && !projection_probe && !attention_probe && !layout_probe) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -789,6 +791,29 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                 }
                 if (projection_probe) matmul_oracle(t,"A",i);
+                if(layout_probe && profile.path) {
+                    auto * src=t->src[0];
+                    size_t tested=0,bad=0;
+                    if(ggml_is_contiguous(t) && ggml_nelements(t)==ggml_nelements(src) && src->buffer && t->buffer) {
+                        const size_t total=ggml_nelements(t);
+                        for(size_t p=0;p<total;p+=std::max<size_t>(1,total/32)) {
+                            size_t q=p, off=0;
+                            for(int d=0;d<4;++d) {
+                                off+=(q%src->ne[d])*src->nb[d]; q/=src->ne[d];
+                            }
+                            float expected=0,actual=0;
+                            ggml_backend_tensor_get(src,&expected,off,sizeof(float));
+                            ggml_backend_tensor_get(t,&actual,p*sizeof(float),sizeof(float));
+                            if(!std::isfinite(expected)||!std::isfinite(actual)||expected!=actual) ++bad;
+                            ++tested;
+                        }
+                    }
+                    if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2820_LAYOUT_CHECK index=%d name=%s status=%s tested=%zu mismatches=%zu\n",i,t->name,!tested?"UNAVAILABLE":bad?"FAIL":"PASS",tested,bad);
+                        std::fclose(f);
+                    }
+                }
+
                 if (attention_probe && profile.path) {
                     size_t tested=0,bad=0; double maxerr=0;
                     const bool soft=t->op==GGML_OP_SOFT_MAX;
