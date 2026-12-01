@@ -45,7 +45,9 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     // A2.28.14: isolated decoder stages own their metadata for their full lifetime.
     const char * isolated_stage = std::getenv("VOICESTUDIO_DECODER_DEC0_ONLY");
-    const bool owned_meta = isolated_stage && std::strcmp(isolated_stage, "1") == 0;
+    const char * dec1_stage = std::getenv("VOICESTUDIO_DECODER_DEC1_ONLY");
+    const bool dec1_only = dec1_stage && std::strcmp(dec1_stage, "1") == 0;
+    const bool owned_meta = dec1_only || (isolated_stage && std::strcmp(isolated_stage, "1") == 0);
     struct ggml_init_params params = {
         /*.mem_size   =*/ state.compute_meta.size(),
         /*.mem_buffer =*/ owned_meta ? nullptr : state.compute_meta.data(),
@@ -54,6 +56,27 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     struct ggml_context * ctx0 = ggml_init(params);
     struct ggml_cgraph * gf = ggml_new_graph_custom(ctx0, QWEN3_TTS_DEC_MAX_NODES, false);
+
+    // A2.28.14: isolated DEC1 graph, input is the live DEC0 feature tensor.
+    if (dec1_only) {
+        if (n_frames <= 0 || n_frames > 1024) {
+            ggml_free(ctx0);
+            if (graph_ctx_out) *graph_ctx_out = nullptr;
+            return nullptr;
+        }
+        auto * input = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32,
+            (int64_t)n_frames * 4, cfg.decoder_dim, 1, 1);
+        ggml_set_name(input, "a2814_dec1_input");
+        ggml_set_input(input);
+        auto * cur = apply_decoder_block(ctx0, self, input, model.dec_blocks[0], 8, 0);
+        auto * output = ggml_dup(ctx0, cur);
+        ggml_set_name(output, "a2814_dec1_output");
+        ggml_set_output(output);
+        ggml_build_forward_expand(gf, output);
+        if (graph_ctx_out) *graph_ctx_out = ctx0;
+        else ggml_free(ctx0);
+        return gf;
+    }
 
     // A2.27.4: isolated graph B constructor. The input is a latent tensor,
     // never a PCM waveform. Runtime handoff is not enabled yet.
