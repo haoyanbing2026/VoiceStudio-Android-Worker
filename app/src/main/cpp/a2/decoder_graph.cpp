@@ -51,6 +51,36 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     struct ggml_context * ctx0 = ggml_init(params);
     struct ggml_cgraph * gf = ggml_new_graph_custom(ctx0, QWEN3_TTS_DEC_MAX_NODES, false);
 
+    // A2.27.4: isolated graph B constructor. The input is a latent tensor,
+    // never a PCM waveform. Runtime handoff is not enabled yet.
+    if (const char * stage = std::getenv("VOICESTUDIO_DECODER_DEC0_ONLY");
+        stage && std::strcmp(stage, "1") == 0) {
+        if (n_frames <= 0 || n_frames > 1024) {
+            if (graph_ctx_out) *graph_ctx_out = ctx0;
+            else ggml_free(ctx0);
+            return nullptr;
+        }
+        auto * latent = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32,
+            (int64_t)n_frames * 4, cfg.latent_dim, 1, 1);
+        ggml_set_name(latent, "a274_latent_input");
+        ggml_set_input(latent);
+        auto * padded = ggml_pad_ext(ctx0, latent, 6, 0, 0, 0, 0, 0, 0, 0);
+        ggml_set_name(padded, "a274_dec0_pad");
+        auto * weight = as_f16_conv_weight(ctx0, model.dec0_conv_w);
+        auto * dec0 = ggml_conv_1d(ctx0, weight, padded, 1, 0, 1);
+        if (model.dec0_conv_b)
+            dec0 = ggml_add(ctx0, dec0,
+                ggml_reshape_3d(ctx0, model.dec0_conv_b, 1, cfg.decoder_dim, 1));
+        ggml_set_name(dec0, "a274_dec0_output");
+        auto * output = ggml_dup(ctx0, dec0);
+        ggml_set_name(output, "audio");
+        ggml_set_output(output);
+        ggml_build_forward_expand(gf, output);
+        if (graph_ctx_out) *graph_ctx_out = ctx0;
+        else ggml_free(ctx0);
+        return gf;
+    }
+
     static const char * cb_names[16] = {
         "codes_cb0", "codes_cb1", "codes_cb2", "codes_cb3",
         "codes_cb4", "codes_cb5", "codes_cb6", "codes_cb7",
