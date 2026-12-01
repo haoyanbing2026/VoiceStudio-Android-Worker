@@ -535,7 +535,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     }
     // A2.28.9: independent probe outside scheduler callbacks.
     // A2.28.19: sample actual matmul operands before allocator reuse.
+    const char * deep_env = std::getenv("VOICESTUDIO_DECODER_DEEP_AUDIT");
+    const bool deep_audit = deep_env && std::strcmp(deep_env,"1")==0;
+    decoder_stage(deep_audit?"A291_DEEP_AUDIT":"A291_FAST_AUDIT", n_frames);
     auto matmul_oracle = [&](ggml_tensor * node, const char * stage, int index) {
+        if (!deep_audit) return;
         if (!node || node->op != GGML_OP_MUL_MAT) return;
         auto * a=node->src[0]; auto * b=node->src[1];
         if (!a || !b || (a->type!=GGML_TYPE_F16 && a->type!=GGML_TYPE_F32) || (b->type!=GGML_TYPE_F16 && b->type!=GGML_TYPE_F32) ||
@@ -578,6 +582,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         }
     };
     auto im2col_oracle = [&](ggml_tensor * t,const char * stage,int index) {
+        if (!deep_audit) return;
         if(!t || t->op!=GGML_OP_IM2COL) return;
         auto * w=t->src[0]; auto * x=t->src[1];
         int32_t p[7]; std::memcpy(p,t->op_params,sizeof(p));
@@ -607,6 +612,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         }
     };
     auto concat_oracle = [&](ggml_tensor * t,const char * stage,int index) {
+        if (!deep_audit) return;
         if(!t || t->op!=GGML_OP_CONCAT) return;
         auto * a=t->src[0]; auto * b=t->src[1];
         int32_t axis=-1; std::memcpy(&axis,t->op_params,sizeof(axis));
@@ -639,6 +645,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         }
     };
     auto col2im_oracle = [&](ggml_tensor * t,const char * stage,int index) {
+        if (!deep_audit) return;
         if(!t || t->op!=GGML_OP_COL2IM_1D) return;
         auto * src=t->src[0];
         int32_t params[3]; std::memcpy(params,t->op_params,sizeof(params));
@@ -1043,7 +1050,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 col2im_oracle(t,"A",i);
                 concat_oracle(t,"A",i);
                 im2col_oracle(t,"A",i);
-                if(layout_probe && profile.path) {
+                if(layout_probe && deep_audit && profile.path) {
                     auto * src=t->src[0];
                     size_t tested=0,bad=0;
                     if(ggml_is_contiguous(t) && ggml_nelements(t)==ggml_nelements(src) && src->buffer && t->buffer) {
@@ -1066,7 +1073,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                 }
 
-                if (attention_probe && profile.path) {
+                if (attention_probe && deep_audit && profile.path) {
                     size_t tested=0,bad=0; double maxerr=0;
                     const bool soft=t->op==GGML_OP_SOFT_MAX;
                     if(t->type==GGML_TYPE_F32 && ggml_is_contiguous(t) && t->ne[0]>0 && t->ne[0]<=65536) {
