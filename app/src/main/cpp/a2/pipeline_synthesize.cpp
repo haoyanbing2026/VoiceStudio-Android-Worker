@@ -1534,6 +1534,18 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         self.audio_decoder_.unload_model();
         self.decoder_loaded_ = false;
     }
+    // Release the independent decoder on all exits, including exceptions.
+    struct StagedDecoderGuard {
+        AudioTokenizerDecoder & decoder;
+        bool & loaded;
+        bool enabled;
+        ~StagedDecoderGuard() {
+            if (enabled) {
+                decoder.unload_model();
+                loaded = false;
+            }
+        }
+    } staged_guard{self.audio_decoder_, self.decoder_loaded_, staged_gpu_decode};
     int64_t t_decode_start = get_time_ms();
     if (!self.decoder_loaded_) {
         int64_t t_decoder_load_start = get_time_ms();
@@ -1691,7 +1703,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
     sample_memory("synth/after-decode");
 
     result.sample_rate = self.audio_decoder_.get_config().sample_rate;
-    if (release_between_stages || staged_gpu_decode) {
+    if (release_between_stages && !staged_gpu_decode) {
         self.audio_decoder_.unload_model();
         self.decoder_loaded_ = false;
         sample_memory("synth/after-vocoder-unload");
