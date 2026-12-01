@@ -1,5 +1,6 @@
 #include "audio_tokenizer_decoder.h"
 #include <cstdlib>
+#include <string>
 #include "decoder/decoder_state_internal.h"
 
 #include <cstdio>
@@ -208,7 +209,29 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cur);
 
     cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
-    cur = ggml_conv_1d(ctx0, as_f16_conv_weight(ctx0, model.dec0_conv_w), cur, 1, 0, 1);
+    auto * dec0_weight = as_f16_conv_weight(ctx0, model.dec0_conv_w);
+    const char * dec0_chunk = std::getenv("VOICESTUDIO_DEC0_CHUNK");
+    const int64_t kernel = dec0_weight->ne[0];
+    const int64_t out_frames = cur->ne[0] - kernel + 1;
+    // Opt-in, bounded graph growth; preserve the original padded input.
+    if (dec0_chunk && std::string(dec0_chunk) == "128" &&
+        kernel > 0 && cur->ne[3] == 1 && ggml_is_contiguous(cur) &&
+        out_frames > 128 && out_frames <= 4096) {
+        auto * input = cur;
+        struct ggml_tensor * joined = nullptr;
+        for (int64_t start = 0; start < out_frames; start += 128) {
+            const int64_t count = out_frames - start < 128 ? out_frames - start : 128;
+            auto * view = ggml_view_3d(ctx0, input, count + kernel - 1,
+                input->ne[1], input->ne[2], input->nb[1], input->nb[2],
+                start * input->nb[0]);
+            auto * block = ggml_conv_1d(ctx0, dec0_weight, ggml_cont(ctx0, view), 1, 0, 1);
+            ggml_format_name(block, "dec0_chunk_%lld", (long long)start);
+            joined = joined ? ggml_concat(ctx0, joined, block, 0) : block;
+        }
+        cur = joined;
+    } else {
+        cur = ggml_conv_1d(ctx0, dec0_weight, cur, 1, 0, 1);
+    }
     if (model.dec0_conv_b) {
         cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, model.dec0_conv_b, 1, cfg.decoder_dim, 1));
     }
