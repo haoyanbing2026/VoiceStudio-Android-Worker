@@ -52,7 +52,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 33
-        versionName = "0.3.16-a2.29.0-${vsBuildCommit.take(12)}"
+        versionName = "0.3.16-a2.29.2-${vsBuildCommit.take(12)}"
         buildConfigField("String", "VS_BUILD_COMMIT", "\"${vsBuildCommit}\"")
 
         ndk {
