@@ -48,12 +48,40 @@ Java_com_qwen_tts_studio_engine_QwenEngine_nativeRecoverCodec(JNIEnv * env, jobj
     if (!t) { env->ReleaseStringUTFChars(checkpoint, c); return nullptr; }
     std::vector<float> audio;
     bool ok = false;
-    try { ok = qwen3_tts::recover_codec_cpu(c, t, audio); } catch (...) {}
+    auto trace_recovery = [](const char * stage, const char * detail) {
+        const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
+        if (!path || !*path) return;
+        if (FILE * f = std::fopen(path, "a")) {
+            std::fprintf(f, "A223_JNI_RECOVERY %s %s\n", stage, detail ? detail : "");
+            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+        }
+    };
+    try {
+        ok = qwen3_tts::recover_codec_cpu(c, t, audio);
+    } catch (const std::exception & e) {
+        trace_recovery("EXCEPTION", e.what());
+    } catch (...) {
+        trace_recovery("UNKNOWN_EXCEPTION", "");
+    }
+    if (!ok) trace_recovery("FAILED", "native recovery returned no successful result");
     env->ReleaseStringUTFChars(checkpoint, c);
     env->ReleaseStringUTFChars(tokenizer, t);
-    if (!ok || audio.empty() || audio.size() > 2147483647u) return nullptr;
+    if (!ok) return nullptr;
+    if (audio.empty() || audio.size() > 2147483647u) {
+        trace_recovery("INVALID_AUDIO_SIZE", "");
+        return nullptr;
+    }
     auto result = env->NewFloatArray((jsize)audio.size());
-    if (result) env->SetFloatArrayRegion(result, 0, (jsize)audio.size(), audio.data());
+    if (!result) {
+        trace_recovery("JNI_ARRAY_ALLOCATION_FAILED", "");
+        return nullptr;
+    }
+    env->SetFloatArrayRegion(result, 0, (jsize)audio.size(), audio.data());
+    if (env->ExceptionCheck()) {
+        trace_recovery("JNI_ARRAY_COPY_FAILED", "");
+        return nullptr;
+    }
+    trace_recovery("AUDIO_RETURNED", "");
     return result;
 }
 
