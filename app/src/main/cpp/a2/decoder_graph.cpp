@@ -1,5 +1,6 @@
 #include "audio_tokenizer_decoder.h"
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "decoder/decoder_state_internal.h"
@@ -269,6 +270,18 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     ggml_set_name(cur, "dec0_output");
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cur);
+
+    // Diagnostic prefix graph only. Never expose its latent output as audio.
+    if (const char * prefix = std::getenv("VOICESTUDIO_DECODER_PREFIX_ONLY");
+        prefix && std::strcmp(prefix, "1") == 0) {
+        cur = ggml_dup(ctx0, cur);
+        ggml_set_name(cur, "audio");
+        ggml_set_output(cur);
+        ggml_build_forward_expand(gf, cur);
+        if (graph_ctx_out) *graph_ctx_out = ctx0;
+        else ggml_free(ctx0);
+        return gf;
+    }
 
     int upsample_rates[4] = {8, 5, 4, 3};
     for (int i = 0; i < 4; ++i) {
