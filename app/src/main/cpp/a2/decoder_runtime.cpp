@@ -407,13 +407,23 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 bool match = false;
                 for (const char * name : boundaries)
                     if (std::strcmp(t->name, name) == 0) { match = true; break; }
-                if (ask) return match;
                 auto & p = *static_cast<A221Profile *>(data);
+                if (ask) {
+                    if (match) {
+                        if (FILE * f = std::fopen(p.path, "a")) {
+                            std::fprintf(f, "A223_BOUNDARY_BEGIN name=%s op=%s bytes=%zu elapsed_ms=%lld\n",
+                                t->name, ggml_op_name(t->op), ggml_nbytes(t), (long long)(now_ms()-p.start));
+                            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                        }
+                    }
+                    return match;
+                }
                 const int64_t now = now_ms();
                 if (FILE * f = std::fopen(p.path, "a")) {
                     std::fprintf(f, "A221_DECODER_BOUNDARY %s interval_ms=%lld cumulative_ms=%lld\n",
                         t->name, (long long)(now - p.previous), (long long)(now - p.start));
-                    std::fclose(f);
+                    std::fprintf(f, "A223_BOUNDARY_END name=%s\n", t->name);
+                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
                 }
                 p.previous = now_ms();
                 return true;
