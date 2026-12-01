@@ -225,6 +225,12 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
                 input->ne[1], input->ne[2], input->nb[1], input->nb[2],
                 start * input->nb[0]);
             auto * block = ggml_conv_1d(ctx0, dec0_weight, ggml_cont(ctx0, view), 1, 0, 1);
+            // ggml_conv_1d returns a reshape view. Name the actual matmul
+            // so the scheduler callback observes a computational node.
+            if (block->op == GGML_OP_RESHAPE && block->src[0] &&
+                block->src[0]->op == GGML_OP_MUL_MAT) {
+                ggml_format_name(block->src[0], "dec0_chunk_matmul_%lld", (long long)start);
+            }
             ggml_format_name(block, "dec0_chunk_%lld", (long long)start);
             joined = joined ? ggml_concat(ctx0, joined, block, 0) : block;
         }
