@@ -1505,6 +1505,26 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 } else {
                     decoder_stage("A274_GRAPH_B_INPUT_INVALID", n_frames);
                 }
+                auto memory_checkpoint = [&](const char * stage) {
+                                    if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                        if (FILE * log = std::fopen(path, "a")) {
+                                            std::fprintf(log, "A294_MEMORY stage=%s frames=%d\n", stage, n_frames);
+                                            for (const char * file : {"/proc/self/status", "/proc/meminfo"}) {
+                                                if (FILE * mem = std::fopen(file, "r")) {
+                                                    char line[256];
+                                                    while (std::fgets(line, sizeof(line), mem)) {
+                                                        if (std::strncmp(line,"VmRSS:",6)==0 || std::strncmp(line,"VmHWM:",6)==0 ||
+                                                            std::strncmp(line,"MemAvailable:",13)==0 || std::strncmp(line,"SwapFree:",9)==0)
+                                                            std::fprintf(log,"A294_MEMORY %s",line);
+                                                    }
+                                                    std::fclose(mem);
+                                                }
+                                            }
+                                            std::fflush(log); fsync(fileno(log)); std::fclose(log);
+                                        }
+                                    }
+                };
+                memory_checkpoint("after_B");
                 if (graph_b_ok && output_b && snapshot && output_b->buffer && snapshot->buffer &&
                     output_b->buffer != snapshot->buffer && !output_b->view_src) {
                     ggml_backend_synchronize(state.backend);
@@ -1513,6 +1533,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     ggml_backend_sched_free(state.sched);
                     state.sched = nullptr;
                     decoder_stage("A294_RELEASE_PREVIOUS_AFTER_B", n_frames);
+                                memory_checkpoint("after_release_B");
                     graph_b_ok = health_probe();
                 }
                 // A2.28.14: construct C while B's output allocation remains live.
@@ -1613,6 +1634,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                             ggml_free(graph_b_ctx);
                             graph_b_ctx = nullptr;
                             decoder_stage("A294_RELEASE_PREVIOUS_AFTER_C", n_frames);
+                                memory_checkpoint("after_release_C");
                             c_ok = health_probe();
                         } else {
                             decoder_stage("A294_RELEASE_DEFERRED_AFTER_C", n_frames);
@@ -1694,6 +1716,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 ggml_backend_synchronize(state.backend);
                                 resources.release();
                                 decoder_stage("A294_RELEASE_PREVIOUS_AFTER_D", n_frames);
+                                memory_checkpoint("after_release_D");
                                 d_ok = health_probe();
                             } else {
                                 decoder_stage("A294_RELEASE_DEFERRED_AFTER_D", n_frames);
@@ -1775,6 +1798,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 ggml_backend_synchronize(state.backend);
                                 dr.release();
                                 decoder_stage("A294_RELEASE_PREVIOUS_AFTER_E", n_frames);
+                                memory_checkpoint("after_release_E");
                                 e_ok = health_probe();
                             } else {
                                 decoder_stage("A294_RELEASE_DEFERRED_AFTER_E", n_frames);
@@ -1856,30 +1880,14 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 ggml_backend_synchronize(state.backend);
                                 er.release();
                                 decoder_stage("A294_RELEASE_PREVIOUS_AFTER_F", n_frames);
+                                memory_checkpoint("after_release_F");
                                 f_ok = health_probe();
                             } else {
                                 decoder_stage("A294_RELEASE_DEFERRED_AFTER_F", n_frames);
                             }
                         }
                                 if (f_ok) {
-                                    // Record host memory before the final graph allocation.
-                                    if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
-                                        if (FILE * log = std::fopen(path, "a")) {
-                                            std::fprintf(log, "A294_MEMORY_BEFORE_G frames=%d\n", n_frames);
-                                            for (const char * file : {"/proc/self/status", "/proc/meminfo"}) {
-                                                if (FILE * mem = std::fopen(file, "r")) {
-                                                    char line[256];
-                                                    while (std::fgets(line, sizeof(line), mem)) {
-                                                        if (std::strncmp(line,"VmRSS:",6)==0 || std::strncmp(line,"VmHWM:",6)==0 ||
-                                                            std::strncmp(line,"MemAvailable:",13)==0 || std::strncmp(line,"SwapFree:",9)==0)
-                                                            std::fprintf(log,"A294_MEMORY %s",line);
-                                                    }
-                                                    std::fclose(mem);
-                                                }
-                                            }
-                                            std::fflush(log); fsync(fileno(log)); std::fclose(log);
-                                        }
-                                    }
+                                    memory_checkpoint("before_G");
                                     struct FinalMode {
                                         std::string old;
                                         bool had = false;
