@@ -369,7 +369,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     const auto compute_status = ggml_backend_sched_graph_compute(state.sched, gf);
     if (profiling) ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
     if (compute_status != GGML_STATUS_SUCCESS) {
-        error_msg = "Failed to compute graph";
+        decoder_stage("GRAPH_COMPUTE_FAILED", static_cast<int>(compute_status));
+        error_msg = "Failed to compute graph (GGML status=" + std::to_string(static_cast<int>(compute_status)) + ")";
         ggml_backend_sched_reset(state.sched);
         return false;
     }
