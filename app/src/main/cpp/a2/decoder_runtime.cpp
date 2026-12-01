@@ -770,6 +770,23 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fclose(f);
                     }
                 }
+                if(vq_lookup_probe) {
+                    int cb=-1, rest=-1;
+                    if(!std::strcmp(t->name,"first_emb_raw")) cb=0;
+                    else if(std::sscanf(t->name,"vq_rest_%d_lookup",&rest)==1) cb=rest+1;
+                    auto * ids=t->src[1];
+                    if(cb>=0 && cb<16 && ids && ids->type==GGML_TYPE_I32 &&
+                       ggml_nelements(ids)==n_frames && ggml_is_contiguous(ids)) {
+                        std::vector<int32_t> actual(n_frames);
+                        ggml_backend_tensor_get(ids,actual.data(),0,actual.size()*sizeof(int32_t));
+                        size_t bad=0;
+                        for(int j=0;j<n_frames;++j) if(actual[j]!=codebook_input_bufs[cb][j]) ++bad;
+                        if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                            std::fprintf(f,"A2822_VQ_IDS cb=%d index=%d status=%s tested=%d mismatches=%zu first_actual=%d first_expected=%d\n",cb,i,bad?"FAIL":"PASS",n_frames,bad,actual[0],codebook_input_bufs[cb][0]);
+                            std::fclose(f);
+                        }
+                    }
+                }
                 auto view = ggml_graph_view(gf, begin, i + 1);
                 compute_status = ggml_backend_graph_compute(state.backend, &view);
                 if (compute_status != GGML_STATUS_SUCCESS) break;
