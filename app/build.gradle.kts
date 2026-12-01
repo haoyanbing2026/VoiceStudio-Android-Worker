@@ -4,6 +4,12 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+val vsBuildCommit = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", "rev-parse", "HEAD")
+    isIgnoreExitValue = true
+}.standardOutput.asText.map { it.trim().takeIf { sha -> sha.matches(Regex("[0-9a-f]{40}")) } ?: "unknown" }.get()
+
 val qwenOpenmp = providers.gradleProperty("qwen.openmp")
     .map { it.equals("true", ignoreCase = true) }
     .orElse(false)
@@ -46,7 +52,8 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = 33
-        versionName = "0.3.16-a2"
+        versionName = "0.3.16-a2.28.23-${vsBuildCommit.take(12)}"
+        buildConfigField("String", "VS_BUILD_COMMIT", "\"${vsBuildCommit}\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -80,6 +87,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     externalNativeBuild {
@@ -94,6 +102,7 @@ android {
                 targets += listOf("qwen3_tts_jni")
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
+                    "-DVS_BUILD_COMMIT=$vsBuildCommit",
                     "-DQWEN3_ANDROID_OPENMP=${if (qwenOpenmp.get()) "ON" else "OFF"}",
                     "-DQWEN3_ANDROID_VULKAN=${if (qwenVulkan.get()) "ON" else "OFF"}",
                     "-DQWEN3_ANDROID_OPENCL=${if (qwenOpencl.get()) "ON" else "OFF"}",
