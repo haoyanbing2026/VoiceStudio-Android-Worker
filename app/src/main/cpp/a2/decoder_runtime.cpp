@@ -1915,6 +1915,10 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             next->buffer==source->buffer || next->view_src) { f_ok=false; break; }
                                         ggml_backend_synchronize(state.backend);
                                         if(previous) previous->release();
+                                        else {
+                                            er.release();
+                                            decoder_stage("A2302_F_RELEASE_E",sub);
+                                        }
                                         source=next;
                                         previous=&slot;
                                         decoder_stage("A2302_F_SUBSTAGE_PASS",sub);
@@ -1925,8 +1929,10 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 decoder_stage(f_ok ? "A2817_F_FEATURE_GATE_PASS" : "A2817_F_FEATURE_GATE_FAIL", n_frames);
                         if (f_ok) {
                             auto * retained = ggml_graph_get_tensor(gf4, "a2817_dec4_output");
-                            auto * retired = ggml_graph_get_tensor(ge, "a2816_dec3_output");
-                            if (retained && retired && retained->buffer && retired->buffer &&
+                            auto * retired = split ? nullptr : ggml_graph_get_tensor(ge, "a2816_dec3_output");
+                            if (split) {
+                                memory_checkpoint("after_release_F");
+                            } else if (retained && retired && retained->buffer && retired->buffer &&
                                 retained->buffer != retired->buffer && !retained->view_src) {
                                 ggml_backend_synchronize(state.backend);
                                 er.release();
