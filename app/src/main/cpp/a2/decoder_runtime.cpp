@@ -529,6 +529,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         return false;
     }
 
+    if (const char * prefix = std::getenv("VOICESTUDIO_DECODER_PREFIX_ONLY");
+        prefix && std::strcmp(prefix, "1") == 0) {
+        decoder_stage("A254_PREFIX_COMPUTE_COMPLETE", n_frames);
+        samples.clear();
+        ggml_backend_sched_reset(state.sched);
+        decoder_internal::ops::release_cached_decode_graph(*this);
+        error_msg = "DEC0 prefix diagnostic complete; no audio generated";
+        return false;
+    }
+
     int64_t n_samples = audio_tensor->ne[0];
     samples.resize(n_samples);
     const int64_t t_read_start = now_ms();
