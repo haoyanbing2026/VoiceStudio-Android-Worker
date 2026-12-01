@@ -641,48 +641,22 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             audio_tensor->ne[0] == (int64_t)n_frames * 4 &&
             audio_tensor->ne[1] == cfg.latent_dim &&
             audio_tensor->ne[2] == 1 && audio_tensor->ne[3] == 1;
-        bool snapshot_ok = false;
-        ggml_context * snapshot_ctx = nullptr;
-        ggml_backend_buffer_t snapshot_buffer = nullptr;
-        ggml_tensor * snapshot = nullptr;
-        if (valid && state.backend &&
-            ggml_backend_get_device(state.backend) &&
-            ggml_backend_dev_type(ggml_backend_get_device(state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-            auto * source = audio_tensor; // A2.28.3 direct Upsample output
-            auto * source_backend = source ?
-                ggml_backend_sched_get_tensor_backend(state.sched, source) : nullptr;
-            if (source && source->buffer && source_backend == state.backend &&
-                source->type == GGML_TYPE_F32 && ggml_is_contiguous(source) &&
-                ggml_nbytes(source) == ggml_nbytes(audio_tensor)) {
-                ggml_backend_sched_synchronize(state.sched);
-                ggml_init_params params = { ggml_tensor_overhead() * 2, nullptr, true };
-                snapshot_ctx = ggml_init(params);
-                if (snapshot_ctx) {
-                    snapshot = ggml_new_tensor_4d(snapshot_ctx, source->type,
-                        source->ne[0], source->ne[1], source->ne[2], source->ne[3]);
-                    auto * buft = ggml_backend_get_default_buffer_type(state.backend);
-                    snapshot_buffer = ggml_backend_alloc_ctx_tensors_from_buft(snapshot_ctx, buft);
-                    if (snapshot_buffer && snapshot->buffer == snapshot_buffer &&
-                        ggml_nbytes(snapshot) == ggml_nbytes(source)) {
-                        ggml_backend_tensor_copy(source, snapshot);
-                        ggml_backend_synchronize(state.backend);
-                        decoder_stage("A273_SNAPSHOT_GPU_BYTES", static_cast<int>(ggml_nbytes(snapshot)));
-                        snapshot_ok = true;
-                    }
-                }
-            }
-        }
-        // A2.28.5: keep intermediate features on GPU. Copy completion is not numerical validation.
-        decoder_stage("A285_INTERMEDIATE_READBACK_DEFERRED", n_frames);
-        decoder_stage("A284_SCHED_RESET_BEGIN", n_frames);
-        ggml_backend_sched_reset(state.sched);
-        decoder_stage("A284_SCHED_RESET_END", n_frames);
+        // A2.28.7: borrow Graph A's live output, keeping its scheduler alive.
+        bool snapshot_ok = valid && state.backend &&
+            ggml_backend_sched_get_tensor_backend(state.sched, audio_tensor) == state.backend &&
+            state.backend_cpu;
+        ggml_tensor * snapshot = audio_tensor;
+        decoder_stage("A287_GRAPH_A_LIVE_OUTPUT", snapshot_ok ? static_cast<int>(ggml_nbytes(snapshot)) : 0);
+        ggml_backend_sched_synchronize(state.sched);
         // A2.27.4c: optional second graph, fed only from the independently
         // allocated GPU snapshot. No CPU latent staging and no PCM output.
         bool graph_b_ok = false;
         const char * handoff = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
         if (snapshot_ok && handoff && std::strcmp(handoff, "1") == 0) {
-            decoder_internal::ops::release_cached_decode_graph(*this);
+            ggml_backend_t backends[] = {state.backend, state.backend_cpu};
+            auto * graph_b_sched = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
+            if (!graph_b_sched) { error_msg = "Graph B scheduler allocation failed"; return false; }
+            decoder_stage("A287_INDEPENDENT_SCHEDULER", n_frames);
             // Graph construction reads this switch; restore it on every exit.
             struct ScopedGraphMode {
                 std::string old;
@@ -713,13 +687,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     latent->ne[2] == snapshot->ne[2] &&
                     latent->ne[3] == snapshot->ne[3] &&
                     output_b->op == GGML_OP_DUP) {
-                    ggml_backend_sched_set_tensor_backend(state.sched, latent, state.backend);
+                    // Borrow the existing allocation; Graph A remains live.
+                    latent->buffer = snapshot->buffer;
+                    latent->data = snapshot->data;
+                    ggml_backend_sched_set_tensor_backend(graph_b_sched, latent, state.backend);
                     // A2.28.6: isolate GPU execution from cross-backend readback.
-                    ggml_backend_sched_set_tensor_backend(state.sched, output_b, state.backend);
+                    ggml_backend_sched_set_tensor_backend(graph_b_sched, output_b, state.backend);
                     decoder_stage("A274_GRAPH_B_ALLOC_BEGIN", n_frames);
-                    if (ggml_backend_sched_alloc_graph(state.sched, graph_b) &&
+                    if (ggml_backend_sched_alloc_graph(graph_b_sched, graph_b) &&
                         latent->buffer &&
-                        ggml_backend_sched_get_tensor_backend(state.sched, latent) == state.backend &&
+                        ggml_backend_sched_get_tensor_backend(graph_b_sched, latent) == state.backend &&
                         ggml_nbytes(latent) == ggml_nbytes(snapshot)) {
                         // Verify all materialized DEC0 operators are placed on
                         // the primary GPU; the final readback DUP may be CPU.
@@ -732,7 +709,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW ||
                                 node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE)
                                 continue;
-                            auto * assigned = ggml_backend_sched_get_tensor_backend(state.sched, node);
+                            auto * assigned = ggml_backend_sched_get_tensor_backend(graph_b_sched, node);
                             if (assigned == state.backend) ++gpu_compute;
                             else if (assigned == state.backend_cpu) ++cpu_compute;
                             else ++other_compute;
@@ -749,14 +726,19 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             decoder_stage("A275_GRAPH_B_GPU_PLACEMENT_FAILED", n_frames);
                         } else {
                             decoder_stage("A274_GRAPH_B_GPU_INPUT", static_cast<int>(ggml_nbytes(latent)));
-                            ggml_backend_tensor_copy(snapshot, latent);
-                            ggml_backend_synchronize(state.backend);
+                            if (latent->buffer != snapshot->buffer || latent->data != snapshot->data) {
+                                error_msg = "Graph B borrowed input was rebound";
+                                ggml_backend_sched_free(graph_b_sched);
+                                ggml_free(graph_b_ctx);
+                                return false;
+                            }
+                            decoder_stage("A287_DIRECT_GPU_BINDING", n_frames);
                             // Verify the complete GPU-to-GPU handoff before
                             // submitting any DEC0 convolution commands.
                             decoder_stage("A285_HANDOFF_COPY_COMPLETE_UNVERIFIED", n_frames);
                             {
                         decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
-                        ggml_backend_sched_set_eval_callback(state.sched,
+                        ggml_backend_sched_set_eval_callback(graph_b_sched,
                             [](ggml_tensor * node, bool ask, void *) -> bool {
                                 if (node->op == GGML_OP_NONE || node->op == GGML_OP_VIEW ||
                                     node->op == GGML_OP_RESHAPE || node->op == GGML_OP_PERMUTE ||
@@ -772,10 +754,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 return true;
                             }, nullptr);
                         const ggml_status status =
-                            ggml_backend_sched_graph_compute(state.sched, graph_b);
-                        ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
+                            ggml_backend_sched_graph_compute(graph_b_sched, graph_b);
+                        ggml_backend_sched_set_eval_callback(graph_b_sched, nullptr, nullptr);
                         if (status == GGML_STATUS_SUCCESS) {
-                            ggml_backend_sched_synchronize(state.sched);
+                            ggml_backend_sched_synchronize(graph_b_sched);
                             decoder_stage("A274_GRAPH_B_COMPUTE_COMPLETE", n_frames);
                             // The graph's 'audio' name is only a diagnostic
                             // readback node; these values are DEC0 features.
@@ -823,17 +805,18 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 } else {
                     decoder_stage("A274_GRAPH_B_INPUT_INVALID", n_frames);
                 }
-                ggml_backend_sched_reset(state.sched);
+                ggml_backend_sched_reset(graph_b_sched);
+                ggml_backend_sched_free(graph_b_sched);
                 ggml_free(graph_b_ctx);
             } else {
+                ggml_backend_sched_free(graph_b_sched);
                 if (graph_b_ctx) ggml_free(graph_b_ctx);
                 decoder_stage("A274_GRAPH_B_BUILD_FAILED", n_frames);
             }
             decoder_stage(graph_b_ok ? "A274_GRAPH_B_HANDOFF_COMPLETE" :
                 "A274_GRAPH_B_HANDOFF_FAILED", n_frames);
         }
-        if (snapshot_buffer) ggml_backend_buffer_free(snapshot_buffer);
-        if (snapshot_ctx) ggml_free(snapshot_ctx);
+        ggml_backend_sched_reset(state.sched);
         decoder_internal::ops::release_cached_decode_graph(*this);
         const bool handoff_requested = handoff && std::strcmp(handoff, "1") == 0;
         if (!valid) {
