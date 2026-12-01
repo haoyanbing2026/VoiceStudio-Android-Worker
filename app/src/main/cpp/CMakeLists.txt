@@ -154,6 +154,10 @@ add_library(audio_tokenizer_decoder STATIC
     "${CMAKE_CURRENT_LIST_DIR}/a2/gguf_loader.cpp"
 )
 target_include_directories(audio_tokenizer_decoder PUBLIC "${QWEN3_TTS_ROOT}/src" "${GGML_DIR}/include" PRIVATE "${GGML_DIR}/src")
+if(NOT DEFINED VS_BUILD_COMMIT)
+    set(VS_BUILD_COMMIT "unknown")
+endif()
+target_compile_definitions(audio_tokenizer_decoder PRIVATE VS_BUILD_COMMIT="${VS_BUILD_COMMIT}")
 option(VOICESTUDIO_A27_MERGED_VQ_PROJECTION "Merge shared residual VQ projections" OFF)
 if (VOICESTUDIO_A27_MERGED_VQ_PROJECTION)
     target_compile_definitions(audio_tokenizer_decoder PRIVATE VOICESTUDIO_A27_MERGED_VQ_PROJECTION)
