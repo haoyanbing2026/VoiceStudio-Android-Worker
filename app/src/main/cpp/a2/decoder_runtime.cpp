@@ -672,8 +672,18 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 }
             }
         }
-        ggml_backend_sched_reset(state.sched);
         if (snapshot_ok) {
+            decoder_stage("A284_SNAPSHOT_PRE_RESET_READ_BEGIN", n_frames);
+            std::vector<float> before(16);
+            ggml_backend_tensor_get(snapshot, before.data(), 0, before.size() * sizeof(float));
+            snapshot_ok = std::all_of(before.begin(), before.end(), [](float x) { return std::isfinite(x); });
+            decoder_stage(snapshot_ok ? "A284_SNAPSHOT_PRE_RESET_READ_OK" : "A284_SNAPSHOT_PRE_RESET_INVALID", n_frames);
+        }
+        decoder_stage("A284_SCHED_RESET_BEGIN", n_frames);
+        ggml_backend_sched_reset(state.sched);
+        decoder_stage("A284_SCHED_RESET_END", n_frames);
+        if (snapshot_ok) {
+            decoder_stage("A284_SNAPSHOT_POST_RESET_READ_BEGIN", n_frames);
             // Scheduler-owned source is no longer needed; the destination has
             // a separate context and GPU allocation. Do not return as audio.
             std::vector<float> probe(16);
