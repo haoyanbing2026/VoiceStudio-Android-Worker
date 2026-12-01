@@ -5,10 +5,19 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <cstdio>
 
 namespace qwen3_tts {
 void a220_fusion_graph_count(int kind, bool fused);
+
+// A2.30.4: CPU fusion is experimental and explicitly opt-in. The loader
+// must also have created compatible packed weights; existing layout guards
+// remain mandatory. Keep the validated CPU path as the default.
+static bool predictor_cpu_fusion_enabled() {
+    const char * value = std::getenv("VOICESTUDIO_PREDICTOR_CPU_FUSION");
+    return value && std::strcmp(value, "1") == 0;
+}
 
 // Normalize each head independently; flatten rows to avoid 3D kernel/broadcast ambiguity.
 static ggml_tensor * predictor_head_norm(ggml_context * ctx, ggml_tensor * x, float eps, bool cpu) {
@@ -138,7 +147,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         struct ggml_tensor * Kcur = nullptr;
         struct ggml_tensor * Vcur = nullptr;
         auto * packed = layer.attn_q->view_src;
-        if (!ggml_backend_is_cpu(impl->state.backend) && packed &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed &&
             layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
             layer.attn_q->view_offs == 0 &&
             layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
@@ -192,7 +201,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         struct ggml_tensor * gate = nullptr;
         struct ggml_tensor * up = nullptr;
         auto * packed_ffn = layer.ffn_gate->view_src;
-        if (!ggml_backend_is_cpu(impl->state.backend) && packed_ffn &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed_ffn &&
             layer.ffn_up->view_src == packed_ffn &&
             layer.ffn_gate->view_offs == 0 &&
             layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
@@ -334,7 +343,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         struct ggml_tensor * Kcur = nullptr;
         struct ggml_tensor * Vcur = nullptr;
         auto * packed = layer.attn_q->view_src;
-        if (!ggml_backend_is_cpu(impl->state.backend) && packed &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed &&
             layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
             layer.attn_q->view_offs == 0 &&
             layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
@@ -432,7 +441,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         struct ggml_tensor * gate = nullptr;
         struct ggml_tensor * up = nullptr;
         auto * packed_ffn = layer.ffn_gate->view_src;
-        if (!ggml_backend_is_cpu(impl->state.backend) && packed_ffn &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed_ffn &&
             layer.ffn_up->view_src == packed_ffn &&
             layer.ffn_gate->view_offs == 0 &&
             layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
@@ -563,7 +572,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         struct ggml_tensor * Kcur = nullptr;
         struct ggml_tensor * Vcur = nullptr;
         auto * packed = layer.attn_q->view_src;
-        if (!ggml_backend_is_cpu(impl->state.backend) && packed &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed &&
             layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
             layer.attn_q->view_offs == 0 &&
             layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
@@ -669,7 +678,7 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         struct ggml_tensor * gate = nullptr;
         struct ggml_tensor * up = nullptr;
         auto * packed_ffn = layer.ffn_gate->view_src;
-        if (!ggml_backend_is_cpu(impl->state.backend) && packed_ffn &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed_ffn &&
             layer.ffn_up->view_src == packed_ffn &&
             layer.ffn_gate->view_offs == 0 &&
             layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
