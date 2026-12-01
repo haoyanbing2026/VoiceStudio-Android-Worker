@@ -841,7 +841,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val recovered = native.recoverCodec(path, tokenizer.absolutePath)
                             if (graphHandoff) {
                                 val lines = stageFile.readLines()
-                                val required = listOf("A287_GRAPH_A_LIVE_OUTPUT", "A287_INDEPENDENT_SCHEDULER", "A287_DIRECT_GPU_BINDING", "A274_GRAPH_B_COMPUTE_COMPLETE", "A275_GRAPH_B_FEATURE_GATE status=PASS", "A274_GRAPH_B_HANDOFF_COMPLETE", "A276_GRAPH_B_DIAGNOSTIC_COMPLETE", "A2814_C_GPU_BINDING_OK", "A2814_C_FEATURE_GATE_PASS", "A2815_D_GPU_BINDING_OK", "A2815_D_FEATURE_GATE_PASS", "A2816_E_GPU_BINDING_OK", "A2816_E_FEATURE_GATE_PASS")
+                                val required = listOf("A287_GRAPH_A_LIVE_OUTPUT", "A287_INDEPENDENT_SCHEDULER", "A287_DIRECT_GPU_BINDING", "A274_GRAPH_B_COMPUTE_COMPLETE", "A275_GRAPH_B_FEATURE_GATE status=PASS", "A274_GRAPH_B_HANDOFF_COMPLETE", "A276_GRAPH_B_DIAGNOSTIC_COMPLETE", "A2814_C_GPU_BINDING_OK", "A2814_C_FEATURE_GATE_PASS", "A2815_D_GPU_BINDING_OK", "A2815_D_FEATURE_GATE_PASS", "A2816_E_GPU_BINDING_OK", "A2816_E_FEATURE_GATE_PASS", "A2817_F_GPU_BINDING_OK", "A2817_F_FEATURE_GATE_PASS")
                                 val placed = lines.any { it.startsWith("A275_GRAPH_B_PLACEMENT ") && Regex("""\bgpu_compute=([1-9][0-9]*)\b""").containsMatchIn(it) && Regex("""\bcpu_compute=0\b""").containsMatchIn(it) && Regex("""\bother_compute=0\b""").containsMatchIn(it) }
                                 val lost = lines.any { it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true) }
                                 check(recovered == null) { "Graph handoff unexpectedly returned audio" }
