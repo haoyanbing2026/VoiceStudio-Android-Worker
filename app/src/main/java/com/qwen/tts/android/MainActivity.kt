@@ -1622,6 +1622,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 org.json.JSONObject().put("capture_error", it.message ?: "Unknown diagnostic error")
                             }
                             audit.put("prompt_preparation", preparation)
+                            if ("NUMERIC_AUDIT" in request.predictorFusions) {
+                                audit.put("audit_build_commit", BuildConfig.VS_BUILD_COMMIT)
+                                audit.put("audit_model_id", variant.id)
+                                audit.put("audit_model_hashes", org.json.JSONObject().apply {
+                                    variant.files.forEach { spec ->
+                                        put(spec.name, modelSha256(File(modelDir, spec.name)).joinToString("") { "%02x".format(it.toInt() and 255) })
+                                    }
+                                })
+                                audit.put("audit_prompt_sha256", java.security.MessageDigest.getInstance("SHA-256")
+                                    .digest(prompt.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) })
+                            }
                             audit.put("runtime_cpu", org.json.JSONObject()
                                 .put("available_processors", Runtime.getRuntime().availableProcessors())
                                 .put("requested_threads", selectedCpuThreadCount())

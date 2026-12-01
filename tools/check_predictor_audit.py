@@ -2,6 +2,7 @@
 """Compare A2.30.5 predictor audit exports. No device or model needed for parser tests."""
 import argparse
 import json
+import math
 import re
 import unittest
 from pathlib import Path
@@ -14,7 +15,10 @@ def parse_trace(trace):
     records = [line[len(PREFIX):] for line in trace.splitlines() if line.startswith(PREFIX)]
     if len(records) != 1:
         raise ValueError("expected exactly one complete predictor numeric record")
-    raw = dict(part.split("=", 1) for part in records[0].split())
+    pairs = [part.split("=", 1) for part in records[0].split()]
+    raw = dict(pairs)
+    if len(raw) != len(pairs):
+        raise ValueError("duplicate audit field")
     if set(raw) != FIELDS:
         raise ValueError("missing or unexpected audit fields")
     for key in ("groups", "values", "tokens"):
@@ -37,7 +41,46 @@ def load(path):
     attempt = report.get("last_icl_attempt")
     if not isinstance(attempt, dict) or attempt.get("status") not in ("native_success", "success", "completed"):
         raise ValueError("audit does not contain a successful attempt")
+    if attempt.get("application_status") != "saved":
+        raise ValueError("audio has not passed application save and duration checks")
+    if report.get("apk_build_commit") != attempt.get("audit_build_commit"):
+        raise ValueError("export build differs from generation build")
     return parse_trace(report.get("native_transformer_stages", "")), attempt
+
+
+def identity(attempt):
+    def digest(key, value):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("invalid or missing SHA-256: " + key)
+        return value
+    out = {key: digest(key, attempt.get(key)) for key in
+           ("text_sha256", "reference_sha256", "audit_prompt_sha256", "prompt_cache_key")}
+    models = attempt.get("audit_model_hashes")
+    if not isinstance(models, dict) or len(models) < 2:
+        raise ValueError("missing generation-time model hashes")
+    out["models"] = {key: digest(key, value) for key, value in models.items()}
+    for key in ("audit_build_commit", "audit_model_id"):
+        value = attempt.get(key)
+        if not isinstance(value, str) or not value:
+            raise ValueError("missing " + key)
+        out[key] = value
+    for key in ("language_id", "seed", "top_k", "effective_max_audio_tokens"):
+        value = attempt.get(key)
+        if type(value) is not int:
+            raise ValueError("missing or invalid " + key)
+        out[key] = value
+    if out["seed"] < 0:
+        raise ValueError("random seed is not reproducible")
+    for key in ("temperature", "top_p", "repetition_penalty"):
+        value = attempt.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError("missing or invalid " + key)
+        out[key] = value
+    runtime = attempt.get("runtime_cpu")
+    if not isinstance(runtime, dict) or not runtime.get("backend"):
+        raise ValueError("missing runtime backend")
+    out["backend"] = runtime["backend"]
+    return out
 
 
 def compare(a, b):
@@ -55,6 +98,18 @@ class Tests(unittest.TestCase):
                      self.good.replace("groups=30", "groups=0")):
             with self.assertRaises(ValueError):
                 parse_trace(line)
+    def test_identity(self):
+        sha = "a" * 64
+        a = dict(text_sha256=sha, reference_sha256=sha, audit_prompt_sha256=sha,
+                 prompt_cache_key=sha, audit_model_hashes={"talker": sha, "tokenizer": sha},
+                 audit_build_commit="build", audit_model_id="fp16", language_id=2050,
+                 seed=42, top_k=50, effective_max_audio_tokens=8192, temperature=1.0,
+                 top_p=1.0, repetition_penalty=1.0, runtime_cpu={"backend": "CPU"})
+        self.assertEqual(identity(a), identity(dict(a)))
+        self.assertNotEqual(identity(a), identity(dict(a, seed=43)))
+        for bad in (dict(a, seed=-1), dict(a, audit_model_hashes={}), dict(a, reference_sha256="")):
+            with self.assertRaises(ValueError):
+                identity(bad)
     def test_difference(self):
         a = parse_trace(self.good)
         b = parse_trace(self.good.replace("0123456789abcdef", "1123456789abcdef"))
@@ -75,8 +130,10 @@ def main():
     try:
         a, aa = load(args.baseline)
         b, bb = load(args.candidate)
-        if not aa.get("text_sha256") or aa["text_sha256"] != bb.get("text_sha256"):
-            raise ValueError("different or missing input text identity")
+        ia, ib = identity(aa), identity(bb)
+        changed = [key for key in ia if ia[key] != ib[key]]
+        if changed:
+            raise ValueError("comparison identity differs: " + ", ".join(changed))
         result = compare(a, b)
         print(json.dumps(result, indent=2))
         return 0 if result["exact_match"] else 1
