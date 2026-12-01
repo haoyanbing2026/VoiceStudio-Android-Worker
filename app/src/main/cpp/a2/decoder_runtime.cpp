@@ -382,6 +382,34 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             }
         }
     }
+    if (const char * mode = std::getenv("VOICESTUDIO_DEC0_CONCAT_PAD");
+        mode && std::strcmp(mode, "1") == 0) {
+        auto * zero = ggml_graph_get_tensor(gf, "dec0_zero_prefix");
+        auto * concat = ggml_graph_get_tensor(gf, "dec0_isolate_concat");
+        if (!zero || !concat || !zero->buffer || !concat->buffer ||
+            zero->type != GGML_TYPE_F32 || zero->ne[0] != 6 ||
+            !ggml_is_contiguous(zero) || concat->op != GGML_OP_CONCAT ||
+            ggml_backend_sched_get_tensor_backend(state.sched, concat) != state.backend ||
+            !state.backend_cpu) {
+            error_msg = "DEC0 concat diagnostic graph or GPU placement invalid";
+            decoder_stage("A263_CONCAT_INVALID", n_frames);
+            ggml_backend_sched_reset(state.sched);
+            return false;
+        }
+        std::vector<unsigned char> zeros(ggml_nbytes(zero), 0);
+        ggml_backend_tensor_set(zero, zeros.data(), 0, zeros.size());
+        ggml_backend_sched_synchronize(state.sched);
+        std::vector<unsigned char> actual(zeros.size(), 255);
+        ggml_backend_tensor_get(zero, actual.data(), 0, actual.size());
+        if (actual != zeros) {
+            error_msg = "DEC0 zero prefix readback mismatch";
+            decoder_stage("A263_ZERO_MISMATCH", n_frames);
+            ggml_backend_sched_reset(state.sched);
+            return false;
+        }
+        decoder_stage("A263_ZERO_VERIFIED_BYTES", static_cast<int>(zeros.size()));
+        decoder_stage("A263_CONCAT_PRIMARY_ASSIGNED", n_frames);
+    }
     decoder_stage("INPUT_UPLOAD_END", n_frames);
     timing.input_upload_ms = now_ms() - t_upload_start;
 
@@ -409,7 +437,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     std::strncmp(t->name, chunk_prefix, sizeof(chunk_prefix)-1) == 0;
                 constexpr char isolate_prefix[] = "dec0_isolate_";
                 if (std::strncmp(t->name, isolate_prefix, sizeof(isolate_prefix)-1) == 0 &&
-                    (t->op == GGML_OP_PAD || t->op == GGML_OP_CONT || t->op == GGML_OP_IM2COL))
+                    (t->op == GGML_OP_PAD || t->op == GGML_OP_CONT || t->op == GGML_OP_IM2COL || t->op == GGML_OP_CONCAT))
                     match = true;
                 for (const char * name : boundaries)
                     if (std::strcmp(t->name, name) == 0) { match = true; break; }
