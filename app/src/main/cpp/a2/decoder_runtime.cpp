@@ -663,11 +663,78 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             decoder_stage(snapshot_ok ? "A273_SNAPSHOT_SURVIVED_RESET" :
                 "A273_SNAPSHOT_INVALID", n_frames);
         }
+        // A2.27.4c: optional second graph, fed only from the independently
+        // allocated GPU snapshot. No CPU latent staging and no PCM output.
+        bool graph_b_ok = false;
+        const char * handoff = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+        if (snapshot_ok && handoff && std::strcmp(handoff, "1") == 0) {
+            decoder_internal::ops::release_cached_decode_graph(*this);
+            // Graph construction reads this switch; restore it on every exit.
+            struct ScopedGraphMode {
+                std::string old;
+                bool had_old = false;
+                ScopedGraphMode() {
+                    const char * p = std::getenv("VOICESTUDIO_DECODER_DEC0_ONLY");
+                    if (p) { old = p; had_old = true; }
+                    setenv("VOICESTUDIO_DECODER_DEC0_ONLY", "1", 1);
+                }
+                ~ScopedGraphMode() {
+                    if (had_old) setenv("VOICESTUDIO_DECODER_DEC0_ONLY", old.c_str(), 1);
+                    else unsetenv("VOICESTUDIO_DECODER_DEC0_ONLY");
+                }
+            } graph_mode;
+            decoder_stage("A274_GRAPH_B_BUILD_BEGIN", n_frames);
+            if (decoder_internal::ops::ensure_cached_decode_graph(*this, n_frames)) {
+                auto * graph_b = state.decode_graph;
+                auto * latent = ggml_graph_get_tensor(graph_b, "a274_latent_input");
+                auto * output_b = state.decode_audio_tensor;
+                if (latent && output_b && latent->type == GGML_TYPE_F32 &&
+                    ggml_is_contiguous(latent) &&
+                    latent->ne[0] == snapshot->ne[0] &&
+                    latent->ne[1] == snapshot->ne[1] &&
+                    latent->ne[2] == snapshot->ne[2] &&
+                    latent->ne[3] == snapshot->ne[3] &&
+                    output_b->op == GGML_OP_DUP) {
+                    ggml_backend_sched_set_tensor_backend(state.sched, latent, state.backend);
+                    if (state.backend_cpu)
+                        ggml_backend_sched_set_tensor_backend(state.sched, output_b, state.backend_cpu);
+                    decoder_stage("A274_GRAPH_B_ALLOC_BEGIN", n_frames);
+                    if (ggml_backend_sched_alloc_graph(state.sched, graph_b) &&
+                        latent->buffer &&
+                        ggml_backend_sched_get_tensor_backend(state.sched, latent) == state.backend &&
+                        ggml_nbytes(latent) == ggml_nbytes(snapshot)) {
+                        decoder_stage("A274_GRAPH_B_GPU_INPUT", static_cast<int>(ggml_nbytes(latent)));
+                        ggml_backend_tensor_copy(snapshot, latent);
+                        ggml_backend_synchronize(state.backend);
+                        decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
+                        const ggml_status status =
+                            ggml_backend_sched_graph_compute(state.sched, graph_b);
+                        if (status == GGML_STATUS_SUCCESS) {
+                            ggml_backend_sched_synchronize(state.sched);
+                            decoder_stage("A274_GRAPH_B_COMPUTE_COMPLETE", n_frames);
+                            graph_b_ok = true;
+                        } else {
+                            decoder_stage("A274_GRAPH_B_COMPUTE_FAILED", static_cast<int>(status));
+                        }
+                    } else {
+                        decoder_stage("A274_GRAPH_B_ALLOC_OR_PLACEMENT_FAILED", n_frames);
+                    }
+                } else {
+                    decoder_stage("A274_GRAPH_B_INPUT_INVALID", n_frames);
+                }
+                ggml_backend_sched_reset(state.sched);
+                decoder_internal::ops::release_cached_decode_graph(*this);
+            } else {
+                decoder_stage("A274_GRAPH_B_BUILD_FAILED", n_frames);
+            }
+            decoder_stage(graph_b_ok ? "A274_GRAPH_B_HANDOFF_COMPLETE" :
+                "A274_GRAPH_B_HANDOFF_FAILED", n_frames);
+        }
         if (snapshot_buffer) ggml_backend_buffer_free(snapshot_buffer);
         if (snapshot_ctx) ggml_free(snapshot_ctx);
         decoder_internal::ops::release_cached_decode_graph(*this);
-        decoder_stage(valid && snapshot_ok ? "A273_GRAPH_A_COMPLETE" : "A273_GRAPH_A_INVALID", n_frames);
-        error_msg = valid && snapshot_ok ? "Upsample graph diagnostic complete; GPU snapshot survived reset; no audio generated" :
+        decoder_stage(valid && snapshot_ok && (!handoff || std::strcmp(handoff, "1") != 0 || graph_b_ok) ? "A273_GRAPH_A_COMPLETE" : "A273_GRAPH_A_INVALID", n_frames);
+        error_msg = valid && snapshot_ok && (!handoff || std::strcmp(handoff, "1") != 0 || graph_b_ok) ? "Upsample graph diagnostic complete; optional Graph B handoff completed; no audio generated" :
                             "Upsample graph output layout invalid";
         return false;
     }
