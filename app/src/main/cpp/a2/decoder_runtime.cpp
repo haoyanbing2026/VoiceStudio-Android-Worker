@@ -1818,22 +1818,46 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     }
                                 } fmode;
                                 CResources fr{nullptr, nullptr};
-                                auto * gf4 = decoder_internal::ops::build_graph_impl(*this, n_frames, &fr.ctx);
-                                fr.sched = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
+                                CResources alternate{nullptr, nullptr};
+                                ggml_cgraph * gf4 = nullptr;
                                 auto * source = ggml_graph_get_tensor(ge, "a2816_dec3_output");
-                                bool f_ok = false;
-                                if (gf4 && fr.ctx && fr.sched && source) {
+                                bool f_ok = true;
+                                const char * split_f = std::getenv("VOICESTUDIO_DECODER_F_SPLIT");
+                                const bool split = split_f && std::strcmp(split_f,"1")==0;
+                                struct FSubstageEnv {
+                                    std::string old;
+                                    bool had = false;
+                                    FSubstageEnv() {
+                                        if (const char * p=std::getenv("VOICESTUDIO_DECODER_F_SUBSTAGE")) { old=p; had=true; }
+                                    }
+                                    ~FSubstageEnv() {
+                                        if(had) setenv("VOICESTUDIO_DECODER_F_SUBSTAGE",old.c_str(),1);
+                                        else unsetenv("VOICESTUDIO_DECODER_F_SUBSTAGE");
+                                    }
+                                } substage_env;
+                                CResources * previous = nullptr;
+                                for (int sub=0; f_ok && sub<(split?4:1); ++sub) {
+                                    // Last subgraph always resides in fr for the existing G handoff.
+                                    auto & slot = split && sub%2==0 ? alternate : fr;
+                                    if (split) {
+                                        const auto value=std::to_string(sub);
+                                        if(setenv("VOICESTUDIO_DECODER_F_SUBSTAGE",value.c_str(),1)!=0) { f_ok=false; break; }
+                                    } else unsetenv("VOICESTUDIO_DECODER_F_SUBSTAGE");
+                                    gf4=decoder_internal::ops::build_graph_impl(*this,n_frames,&slot.ctx);
+                                    slot.sched=ggml_backend_sched_new(backends,nullptr,2,4096,false,true);
+                                    f_ok=false;
+                                if (gf4 && slot.ctx && slot.sched && source) {
                                     auto * in = ggml_graph_get_tensor(gf4, "a2817_dec4_input");
                                     auto * out = ggml_graph_get_tensor(gf4, "a2817_dec4_output");
                                     if (in && out && in->type == source->type && ggml_are_same_shape(in, source) && ggml_is_contiguous(source)) {
                                         in->buffer = source->buffer;
                                         in->data = source->data;
-                                        ggml_backend_sched_set_tensor_backend(fr.sched, in, state.backend);
-                                        ggml_backend_sched_set_tensor_backend(fr.sched, out, state.backend);
-                                        f_ok = ggml_backend_sched_alloc_graph(fr.sched, gf4) &&
+                                        ggml_backend_sched_set_tensor_backend(slot.sched, in, state.backend);
+                                        ggml_backend_sched_set_tensor_backend(slot.sched, out, state.backend);
+                                        f_ok = ggml_backend_sched_alloc_graph(slot.sched, gf4) &&
                                             in->buffer == source->buffer && in->data == source->data;
                                         for (int i = 0; f_ok && i < ggml_graph_n_nodes(gf4); ++i)
-                                            f_ok = ggml_backend_sched_get_tensor_backend(fr.sched, ggml_graph_node(gf4, i)) == state.backend;
+                                            f_ok = ggml_backend_sched_get_tensor_backend(slot.sched, ggml_graph_node(gf4, i)) == state.backend;
                                         decoder_stage(f_ok ? "A2817_F_GPU_BINDING_OK" : "A2817_F_GPU_BINDING_FAILED", n_frames);
                                         if (f_ok) {
                                             memory_checkpoint("F_after_alloc");
@@ -1883,6 +1907,19 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             }
                                             f_ok = f_ok && std::isfinite(energy) && energy > 0;
                                         }
+                                    }
+                                }
+                                    if (f_ok && split) {
+                                        auto * next=ggml_graph_get_tensor(gf4,"a2817_dec4_output");
+                                        if (!next || !next->buffer || !source || !source->buffer ||
+                                            next->buffer==source->buffer || next->view_src) { f_ok=false; break; }
+                                        ggml_backend_synchronize(state.backend);
+                                        if(previous) previous->release();
+                                        source=next;
+                                        previous=&slot;
+                                        decoder_stage("A2302_F_SUBSTAGE_PASS",sub);
+                                        memory_checkpoint("F_substage_release");
+                                        f_ok=health_probe();
                                     }
                                 }
                                 decoder_stage(f_ok ? "A2817_F_FEATURE_GATE_PASS" : "A2817_F_FEATURE_GATE_FAIL", n_frames);
