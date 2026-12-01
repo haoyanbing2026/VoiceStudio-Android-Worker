@@ -817,9 +817,23 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         if (snapshot_buffer) ggml_backend_buffer_free(snapshot_buffer);
         if (snapshot_ctx) ggml_free(snapshot_ctx);
         decoder_internal::ops::release_cached_decode_graph(*this);
-        decoder_stage(valid && snapshot_ok && (!handoff || std::strcmp(handoff, "1") != 0 || graph_b_ok) ? "A273_GRAPH_A_COMPLETE" : "A273_GRAPH_A_INVALID", n_frames);
-        error_msg = valid && snapshot_ok && (!handoff || std::strcmp(handoff, "1") != 0 || graph_b_ok) ? "Upsample graph diagnostic complete; optional Graph B handoff completed; no audio generated" :
-                            "Upsample graph output layout invalid";
+        const bool handoff_requested = handoff && std::strcmp(handoff, "1") == 0;
+        if (!valid) {
+            decoder_stage("A276_GRAPH_A_LAYOUT_FAILED", n_frames);
+            error_msg = "Graph A output shape, type or buffer invalid";
+        } else if (!snapshot_ok) {
+            decoder_stage("A276_GPU_SNAPSHOT_FAILED", n_frames);
+            error_msg = "Graph A GPU snapshot allocation, transfer or lifetime check failed";
+        } else if (handoff_requested && !graph_b_ok) {
+            decoder_stage("A276_GRAPH_B_FAILED", n_frames);
+            error_msg = "Graph B GPU handoff, placement, execution or feature gate failed";
+        } else {
+            decoder_stage(handoff_requested ? "A276_GRAPH_B_DIAGNOSTIC_COMPLETE" :
+                "A273_GRAPH_A_COMPLETE", n_frames);
+            error_msg = handoff_requested ?
+                "Graph A to Graph B diagnostic completed; no audio generated" :
+                "Graph A GPU snapshot diagnostic completed; no audio generated";
+        }
         return false;
     }
 
