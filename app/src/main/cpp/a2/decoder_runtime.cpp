@@ -611,6 +611,36 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             std::fclose(f);
         }
     };
+    // Mandatory exact seam check for temporal concatenations in split F.
+    auto f_seam_gate = [&](ggml_tensor * t, int index) -> bool {
+        if (!t || t->op != GGML_OP_CONCAT) return true;
+        int32_t axis=-1; std::memcpy(&axis,t->op_params,sizeof(axis));
+        if (axis!=0) return true;
+        auto * a=t->src[0]; auto * b=t->src[1];
+        if (!a || !b || t->type!=GGML_TYPE_F32 || a->type!=t->type || b->type!=t->type ||
+            !ggml_is_contiguous(t) || !ggml_is_contiguous(a) || !ggml_is_contiguous(b) ||
+            t->ne[0]!=a->ne[0]+b->ne[0] || a->ne[0]<=0 || b->ne[0]<=0 ||
+            t->ne[1]!=a->ne[1] || t->ne[1]!=b->ne[1] ||
+            t->ne[2]!=1 || t->ne[3]!=1 || a->ne[2]!=1 || a->ne[3]!=1 ||
+            b->ne[2]!=1 || b->ne[3]!=1) return false;
+        size_t tested=0,bad=0;
+        for(int64_t c=0;c<t->ne[1];c+=std::max<int64_t>(1,t->ne[1]/4)) {
+            for(int64_t p=std::max<int64_t>(0,a->ne[0]-2);p<std::min<int64_t>(t->ne[0],a->ne[0]+2);++p) {
+                auto * src=p<a->ne[0]?a:b;
+                const int64_t q=p<a->ne[0]?p:p-a->ne[0];
+                float expected=0,actual=0;
+                ggml_backend_tensor_get(src,&expected,c*src->nb[1]+q*sizeof(float),sizeof(float));
+                ggml_backend_tensor_get(t,&actual,c*t->nb[1]+p*sizeof(float),sizeof(float));
+                ++tested;
+                if(!std::isfinite(expected)||!std::isfinite(actual)||expected!=actual) ++bad;
+            }
+        }
+        if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) if(FILE * f=std::fopen(path,"a")) {
+            std::fprintf(f,"A2302_F_SEAM_GATE index=%d status=%s tested=%zu mismatches=%zu\n",index,tested&&!bad?"PASS":"FAIL",tested,bad);
+            std::fclose(f);
+        }
+        return tested && !bad;
+    };
     auto concat_oracle = [&](ggml_tensor * t,const char * stage,int index) {
         if (!deep_audit) return;
         if(!t || t->op!=GGML_OP_CONCAT) return;
@@ -1887,6 +1917,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                             if (f_ok) col2im_oracle(node,"F",i);
                 if (f_ok) concat_oracle(node,"F",i);
                 if (f_ok) im2col_oracle(node,"F",i);
+                            if (f_ok && split) f_ok = f_seam_gate(node,i);
                             if (f_ok) decoder_stage("A2817_F_NODE_HEALTH_OK", i);
                             if (f_ok && (i % 16 == 15 || i+1 == ggml_graph_n_nodes(gf4))) memory_checkpoint("F_compute");
                                         }
