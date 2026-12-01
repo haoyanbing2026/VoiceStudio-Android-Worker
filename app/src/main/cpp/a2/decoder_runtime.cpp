@@ -722,7 +722,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                             if (FILE * f = std::fopen(path, "a")) {
                                 std::fprintf(f,
-                                    "A275_GRAPH_B_PLACEMENT gpu_compute=%d cpu_compute=%d other_compute=%d\\n",
+                                    "A275_GRAPH_B_PLACEMENT gpu_compute=%d cpu_compute=%d other_compute=%d\n",
                                     gpu_compute, cpu_compute, other_compute);
                                 std::fflush(f); fsync(fileno(f)); std::fclose(f);
                             }
