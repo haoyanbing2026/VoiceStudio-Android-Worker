@@ -577,6 +577,35 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             }
         }
     };
+    auto im2col_oracle = [&](ggml_tensor * t,const char * stage,int index) {
+        if(!t || t->op!=GGML_OP_IM2COL) return;
+        auto * w=t->src[0]; auto * x=t->src[1];
+        int32_t p[7]; std::memcpy(p,t->op_params,sizeof(p));
+        size_t tested=0,bad=0;
+        if(w && x && !p[6] && p[0]>0 && p[4]>0 && w->ne[0]>0 &&
+            t->type==GGML_TYPE_F16 && (x->type==GGML_TYPE_F32 || x->type==GGML_TYPE_F16) &&
+            ggml_is_contiguous(t) && x->ne[3]==1 && t->ne[3]==1 &&
+            t->ne[0]==w->ne[0]*x->ne[1] && t->ne[2]==x->ne[2]) {
+            const int64_t k=w->ne[0], width=t->ne[0], ow=t->ne[1];
+            for(int64_t n=0;n<t->ne[2];++n) for(int64_t j=0;j<ow;j+=std::max<int64_t>(1,ow/8))
+                for(int64_t c=0;c<x->ne[1];c+=std::max<int64_t>(1,x->ne[1]/8)) for(int64_t z=0;z<k;++z) {
+                    int64_t pos=j*p[0]+z*p[4]-p[2];
+                    ggml_fp16_t expected=0,actual=0;
+                    if(pos>=0 && pos<x->ne[0]) {
+                        size_t off=n*x->nb[2]+c*x->nb[1]+pos*x->nb[0];
+                        if(x->type==GGML_TYPE_F16) ggml_backend_tensor_get(x,&expected,off,sizeof(expected));
+                        else {float v=0;ggml_backend_tensor_get(x,&v,off,sizeof(v));expected=ggml_fp32_to_fp16(v);}
+                    }
+                    ggml_backend_tensor_get(t,&actual,n*t->nb[2]+j*t->nb[1]+(c*k+z)*sizeof(actual),sizeof(actual));
+                    if(ggml_fp16_to_fp32(expected)!=ggml_fp16_to_fp32(actual) || !std::isfinite(ggml_fp16_to_fp32(actual))) ++bad;
+                    ++tested;
+                }
+        }
+        if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) if(FILE * f=std::fopen(path,"a")) {
+            std::fprintf(f,"A2820_IM2COL_ORACLE stage=%s index=%d status=%s tested=%zu mismatches=%zu\n",stage,index,!tested?"UNAVAILABLE":bad?"FAIL":"PASS",tested,bad);
+            std::fclose(f);
+        }
+    };
     auto concat_oracle = [&](ggml_tensor * t,const char * stage,int index) {
         if(!t || t->op!=GGML_OP_CONCAT) return;
         auto * a=t->src[0]; auto * b=t->src[1];
@@ -729,7 +758,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
                 const bool layout_probe = t->op==GGML_OP_CONT && t->src[0] &&
                     t->type==GGML_TYPE_F32 && t->src[0]->type==GGML_TYPE_F32;
-                if (!boundary && !fine && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT) continue;
+                if (!boundary && !fine && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -862,6 +891,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 if (projection_probe) matmul_oracle(t,"A",i);
                 col2im_oracle(t,"A",i);
                 concat_oracle(t,"A",i);
+                im2col_oracle(t,"A",i);
                 if(layout_probe && profile.path) {
                     auto * src=t->src[0];
                     size_t tested=0,bad=0;
@@ -1304,6 +1334,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
 if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C",i);
                             if (bound) col2im_oracle(node,"C",i);
                 if (bound) concat_oracle(node,"C",i);
+                if (bound) im2col_oracle(node,"C",i);
                                                         decoder_stage("A2814_C_NODE_HEALTH_OK", i);
                         }
                         if (bound && out && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
@@ -1366,6 +1397,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     if (d_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
                             if (d_ok) col2im_oracle(node,"D",i);
                 if (d_ok) concat_oracle(node,"D",i);
+                if (d_ok) im2col_oracle(node,"D",i);
                             if (d_ok) decoder_stage("A2815_D_NODE_HEALTH_OK", i);
                                 }
                                 d_ok = d_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
@@ -1433,6 +1465,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         if (e_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
                             if (e_ok) col2im_oracle(node,"E",i);
                 if (e_ok) concat_oracle(node,"E",i);
+                if (e_ok) im2col_oracle(node,"E",i);
                             if (e_ok) decoder_stage("A2816_E_NODE_HEALTH_OK", i);
                                     }
                                     e_ok = e_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
@@ -1500,6 +1533,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             if (f_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"F",i);
                             if (f_ok) col2im_oracle(node,"F",i);
                 if (f_ok) concat_oracle(node,"F",i);
+                if (f_ok) im2col_oracle(node,"F",i);
                             if (f_ok) decoder_stage("A2817_F_NODE_HEALTH_OK", i);
                                         }
                                         f_ok = f_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
