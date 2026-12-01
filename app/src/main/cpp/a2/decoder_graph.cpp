@@ -51,7 +51,9 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     const bool dec2_only = dec2_stage && std::strcmp(dec2_stage, "1") == 0;
     const char * dec3_stage = std::getenv("VOICESTUDIO_DECODER_DEC3_ONLY");
     const bool dec3_only = dec3_stage && std::strcmp(dec3_stage, "1") == 0;
-    const bool owned_meta = dec3_only || dec2_only || dec1_only || (isolated_stage && std::strcmp(isolated_stage, "1") == 0);
+    const char * dec4_stage = std::getenv("VOICESTUDIO_DECODER_DEC4_ONLY");
+    const bool dec4_only = dec4_stage && std::strcmp(dec4_stage, "1") == 0;
+    const bool owned_meta = dec4_only || dec3_only || dec2_only || dec1_only || (isolated_stage && std::strcmp(isolated_stage, "1") == 0);
     struct ggml_init_params params = {
         /*.mem_size   =*/ state.compute_meta.size(),
         /*.mem_buffer =*/ owned_meta ? nullptr : state.compute_meta.data(),
@@ -62,18 +64,18 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     struct ggml_cgraph * gf = ggml_new_graph_custom(ctx0, QWEN3_TTS_DEC_MAX_NODES, false);
 
     // A2.28.14: isolated DEC1 graph, input is the live DEC0 feature tensor.
-    if (dec1_only || dec2_only || dec3_only) {
-        const int stride = dec3_only ? 4 : (dec2_only ? 5 : 8);
+    if (dec1_only || dec2_only || dec3_only || dec4_only) {
+        const int stride = dec4_only ? 3 : (dec3_only ? 4 : (dec2_only ? 5 : 8));
         if (n_frames <= 0 || n_frames > 1024) {
             ggml_free(ctx0);
             if (graph_ctx_out) *graph_ctx_out = nullptr;
             return nullptr;
         }
         auto * input = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32,
-            (int64_t)n_frames * (dec3_only ? 160 : (dec2_only ? 32 : 4)), dec3_only ? model.dec_blocks[1].conv_t_w->ne[1] : (dec2_only ? model.dec_blocks[0].conv_t_w->ne[1] : cfg.decoder_dim), 1, 1);
-        ggml_set_name(input, dec3_only ? "a2816_dec3_input" : dec2_only ? "a2815_dec2_input" : "a2814_dec1_input");
+            (int64_t)n_frames * (dec4_only ? 640 : (dec3_only ? 160 : (dec2_only ? 32 : 4))), dec4_only ? model.dec_blocks[2].conv_t_w->ne[1] : (dec3_only ? model.dec_blocks[1].conv_t_w->ne[1] : (dec2_only ? model.dec_blocks[0].conv_t_w->ne[1] : cfg.decoder_dim)), 1, 1);
+        ggml_set_name(input, dec4_only ? "a2817_dec4_input" : dec3_only ? "a2816_dec3_input" : dec2_only ? "a2815_dec2_input" : "a2814_dec1_input");
         ggml_set_input(input);
-        const auto & block = model.dec_blocks[dec3_only ? 2 : (dec2_only ? 1 : 0)];
+        const auto & block = model.dec_blocks[dec4_only ? 3 : (dec3_only ? 2 : (dec2_only ? 1 : 0))];
         auto * cur = input;
         if (block.snake_alpha && block.snake_beta)
             cur = apply_snake(ctx0, cur, block.snake_alpha, block.snake_beta,
@@ -122,7 +124,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             cur = ggml_add(ctx0, residual, cur);
         }
         auto * output = ggml_dup(ctx0, cur);
-        ggml_set_name(output, dec3_only ? "a2816_dec3_output" : dec2_only ? "a2815_dec2_output" : "a2814_dec1_output");
+        ggml_set_name(output, dec4_only ? "a2817_dec4_output" : dec3_only ? "a2816_dec3_output" : dec2_only ? "a2815_dec2_output" : "a2814_dec1_output");
         ggml_set_output(output);
         ggml_build_forward_expand(gf, output);
         if (graph_ctx_out) *graph_ctx_out = ctx0;
