@@ -421,6 +421,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         int64_t start;
         int64_t previous;
         const char * path;
+        bool concat_verified = false;
+        std::vector<float> upsample_reference;
     } profile{now_ms(), now_ms(), std::getenv("VOICESTUDIO_DECODER_TRACE")};
     const char * profile_flag = std::getenv("VOICESTUDIO_DECODER_PROFILE");
     const bool profiling = profile_flag && profile_flag[0] == '1' &&
@@ -459,6 +461,44 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     std::fprintf(f, "A223_BOUNDARY_END name=%s\n", t->name);
                     std::fflush(f); fsync(fileno(f)); std::fclose(f);
                 }
+                const char * mode = std::getenv("VOICESTUDIO_DEC0_CONCAT_PAD");
+                if (mode && std::strcmp(mode, "1") == 0) {
+                    if (std::strcmp(t->name, "upsample_output") == 0) {
+                        if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t)) return false;
+                        p.upsample_reference.resize(ggml_nelements(t));
+                        ggml_backend_tensor_get(t, p.upsample_reference.data(), 0, ggml_nbytes(t));
+                    }
+                    if (std::strcmp(t->name, "dec0_isolate_concat") == 0) {
+                        auto * src = t->src[1];
+                        bool valid = src && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) &&
+                            t->ne[0] == src->ne[0] + 6 && t->ne[1] == src->ne[1] &&
+                            t->ne[2] == src->ne[2] && t->ne[3] == src->ne[3] &&
+                            p.upsample_reference.size() == static_cast<size_t>(ggml_nelements(src));
+                        size_t mismatches = 0;
+                        if (valid) {
+                            std::vector<float> out(ggml_nelements(t));
+                            ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
+                            const size_t width = static_cast<size_t>(src->ne[0]);
+                            const size_t rows = p.upsample_reference.size() / width;
+                            for (size_t row = 0; row < rows; ++row) {
+                                const size_t base = row * (width + 6);
+                                for (size_t j = 0; j < 6; ++j)
+                                    if (out[base+j] != 0.0f) ++mismatches;
+                                for (size_t j = 0; j < width; ++j) {
+                                    const float ref = p.upsample_reference[row*width+j];
+                                    if (!std::isfinite(ref) || out[base+6+j] != ref) ++mismatches;
+                                }
+                            }
+                        }
+                        p.concat_verified = valid && mismatches == 0;
+                        if (FILE * f = std::fopen(p.path, "a")) {
+                            std::fprintf(f, "A264_CONCAT_GATE status=%s shape_valid=%d mismatches=%zu\n",
+                                p.concat_verified ? "PASS" : "FAIL", (int)valid, mismatches);
+                            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                        }
+                        if (!p.concat_verified) return false;
+                    }
+                }
                 p.previous = now_ms();
                 return true;
             }, &profile);
@@ -482,6 +522,13 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     if (compute_status != GGML_STATUS_SUCCESS) {
         decoder_stage("GRAPH_COMPUTE_FAILED", static_cast<int>(compute_status));
         error_msg = "Failed to compute graph (GGML status=" + std::to_string(static_cast<int>(compute_status)) + ")";
+        ggml_backend_sched_reset(state.sched);
+        return false;
+    }
+    if (const char * mode = std::getenv("VOICESTUDIO_DEC0_CONCAT_PAD");
+        mode && std::strcmp(mode, "1") == 0 && !profile.concat_verified) {
+        error_msg = "DEC0 concat numerical gate not passed";
+        decoder_stage("A264_CONCAT_GATE_NOT_PASSED", n_frames);
         ggml_backend_sched_reset(state.sched);
         return false;
     }
