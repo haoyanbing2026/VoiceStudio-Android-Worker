@@ -841,25 +841,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             val recovered = native.recoverCodec(path, tokenizer.absolutePath)
                             if (graphHandoff) {
                                 val lines = stageFile.readLines()
-                                val required = listOf("A287_GRAPH_A_LIVE_OUTPUT", "A287_INDEPENDENT_SCHEDULER", "A287_DIRECT_GPU_BINDING", "A274_GRAPH_B_COMPUTE_COMPLETE", "A275_GRAPH_B_FEATURE_GATE status=PASS", "A274_GRAPH_B_HANDOFF_COMPLETE", "A276_GRAPH_B_DIAGNOSTIC_COMPLETE", "A2814_C_GPU_BINDING_OK", "A2814_C_FEATURE_GATE_PASS", "A2815_D_GPU_BINDING_OK", "A2815_D_FEATURE_GATE_PASS", "A2816_E_GPU_BINDING_OK", "A2816_E_FEATURE_GATE_PASS", "A2817_F_GPU_BINDING_OK", "A2817_F_FEATURE_GATE_PASS")
+                                val required = listOf("A287_GRAPH_A_LIVE_OUTPUT", "A287_INDEPENDENT_SCHEDULER", "A287_DIRECT_GPU_BINDING", "A274_GRAPH_B_COMPUTE_COMPLETE", "A275_GRAPH_B_FEATURE_GATE status=PASS", "A274_GRAPH_B_HANDOFF_COMPLETE", "A2814_C_GPU_BINDING_OK", "A2814_C_FEATURE_GATE_PASS", "A2815_D_GPU_BINDING_OK", "A2815_D_FEATURE_GATE_PASS", "A2816_E_GPU_BINDING_OK", "A2816_E_FEATURE_GATE_PASS", "A2817_F_GPU_BINDING_OK", "A2817_F_FEATURE_GATE_PASS", "A2818_G_GPU_BINDING_OK", "A2818_G_AUDIO_GATE_PASS", "A2818_GPU_AUDIO_COMPLETE")
                                 val placed = lines.any { it.startsWith("A275_GRAPH_B_PLACEMENT ") && Regex("""\bgpu_compute=([1-9][0-9]*)\b""").containsMatchIn(it) && Regex("""\bcpu_compute=0\b""").containsMatchIn(it) && Regex("""\bother_compute=0\b""").containsMatchIn(it) }
                                 val lost = lines.any { it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true) }
-                                check(recovered == null) { "Graph handoff unexpectedly returned audio" }
+                                check(recovered != null && recovered.isNotEmpty() && recovered.all { it.isFinite() }) { "GPU waveform missing or invalid" }
                                 check(!lost && placed && required.all { marker -> lines.any { it.contains(marker) } }) {
                                     val exception = lines.lastOrNull { it.startsWith("A223_JNI_RECOVERY EXCEPTION ") || it.startsWith("A223_GRAPH_EXCEPTION ") }
                                     val completedBoundary = lines.lastOrNull { it.startsWith("A223_BOUNDARY_END ") }
                                     val startedBoundary = lines.lastOrNull { it.startsWith("A223_BOUNDARY_BEGIN ") }
                                     val missing = required.filterNot { marker -> lines.any { it.contains(marker) } }
                                     listOfNotNull(
-                                        "Graph A/B/C/D handoff FAILED",
+                                        "Graph A/B/C/D/E/F/G handoff FAILED",
                                         exception?.take(180),
                                         startedBoundary?.take(100),
                                         completedBoundary?.take(100),
                                         if (missing.isNotEmpty()) "missing=" + missing.first() else null
                                     ).joinToString("; ").take(420)
                                 }
-                                stageFile.appendText("\nA276_HANDOFF_RESULT status=PASS audio=none\n")
-                                return@runCatching FloatArray(0)
+                                stageFile.appendText("\nA2818_HANDOFF_RESULT status=PASS audio=present samples=${recovered!!.size}\n")
+                                return@runCatching recovered!!
                             }
                             if (prefixOnly) {
                                 val lines = stageFile.readLines()
@@ -979,17 +979,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(decoderTestMetrics = metrics) }
             runCatching { stageFile.appendText("\nTEST_NATIVE_RESULT success=${result.isSuccess} elapsed_ms=${SystemClock.elapsedRealtime() - started} error=${result.exceptionOrNull()?.message ?: ""}\n") }
             result.fold(onSuccess = { audio ->
-                if (graphHandoff) {
-                    _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Graph B completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "GPU handoff and DEC0 feature gate PASS; no audio generated", status = "GPU graph handoff diagnostic completed") }
-                    saveDecoderTestState()
-                    return@fold
-                }
                 if (prefixOnly) {
                     _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "DEC0 completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = if (concatPad) "DEC0 CONCAT numerical gate PASS; no audio generated" else "DEC0 diagnostic PASS; no audio or waveform validation", status = "GPU prefix diagnostic completed") }
                     saveDecoderTestState()
                     return@fold
                 }
-                if (probe) {
+                if (probe && !graphHandoff) {
                     _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "${audio.size} samples; ${if (markWeights) "waveform gate PASS" else "checkpoint retained"}", status = "${if (cpuProbe) "CPU reference" else "Vulkan"} probe succeeded: ${audio.size} samples; checkpoint retained") }
                     saveDecoderTestState()
                     return@fold
@@ -998,7 +993,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 generatedAudio = audio
                 val elapsed = SystemClock.elapsedRealtime() - started
                 _uiState.update { it.copy(status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
-                persistGeneratedAudio(text, audio, 24000, "Recovered Full ICL", null, elapsed, audit).join()
+                persistGeneratedAudio(text, audio, 24000, if (graphHandoff) "GPU Graph A-G" else "Recovered Full ICL", null, elapsed, audit).join()
                 _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "Recovered ${audio.size} samples") }
                 saveDecoderTestState()
                 playAudio()
