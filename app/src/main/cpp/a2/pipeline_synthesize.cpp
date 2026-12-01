@@ -1527,6 +1527,12 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         sample_memory("synth/after-transformer-unload");
     }
 
+    const bool staged_gpu_decode = env_flag_enabled("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+    // Never reuse a decoder initialized under another policy.
+    if (staged_gpu_decode && self.decoder_loaded_) {
+        self.audio_decoder_.unload_model();
+        self.decoder_loaded_ = false;
+    }
     int64_t t_decode_start = get_time_ms();
     if (!self.decoder_loaded_) {
         int64_t t_decoder_load_start = get_time_ms();
@@ -1615,7 +1621,6 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         stage("CODEC_SAVED", decoder_frames);
     }
     // A2.29.3: opt-in full-sequence path; existing AUTO policy stays unchanged otherwise.
-    const bool staged_gpu_decode = env_flag_enabled("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
     if (get_backend_preference() == backend_preference::auto_select && !staged_gpu_decode) {
         const char * checkpoint = std::getenv("VOICESTUDIO_CODEC_CHECKPOINT");
         auto stage = [&](const char * name, int32_t frame) {
@@ -1679,7 +1684,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
     sample_memory("synth/after-decode");
 
     result.sample_rate = self.audio_decoder_.get_config().sample_rate;
-    if (release_between_stages) {
+    if (release_between_stages || staged_gpu_decode) {
         self.audio_decoder_.unload_model();
         self.decoder_loaded_ = false;
         sample_memory("synth/after-vocoder-unload");
