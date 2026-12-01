@@ -763,7 +763,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
                 const bool layout_probe = t->op==GGML_OP_CONT && t->src[0] &&
                     t->type==GGML_TYPE_F32 && t->src[0]->type==GGML_TYPE_F32;
-                if (!boundary && !fine && !vq_lookup_probe && !vq_add_probe && !(i+1<count && ggml_graph_node(gf,i+1)->op==GGML_OP_ADD && (std::strstr(ggml_graph_node(gf,i+1)->name,"vq_rest_") || !std::strcmp(ggml_graph_node(gf,i+1)->name,"rest_proj_2d") || !std::strcmp(ggml_graph_node(gf,i+1)->name,"latent_2d"))) && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
+                const bool before_vq_lookup = i+1<count &&
+                    ggml_graph_node(gf,i+1)->op==GGML_OP_GET_ROWS &&
+                    (!std::strcmp(ggml_graph_node(gf,i+1)->name,"first_emb_raw") ||
+                     std::strstr(ggml_graph_node(gf,i+1)->name,"_lookup"));
+                if (!before_vq_lookup && !boundary && !fine && !vq_lookup_probe && !vq_add_probe && !(i+1<count && ggml_graph_node(gf,i+1)->op==GGML_OP_ADD && (std::strstr(ggml_graph_node(gf,i+1)->name,"vq_rest_") || !std::strcmp(ggml_graph_node(gf,i+1)->name,"rest_proj_2d") || !std::strcmp(ggml_graph_node(gf,i+1)->name,"latent_2d"))) && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -792,7 +796,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     if(!std::strcmp(t->name,"first_emb_raw")) cb=0;
                     else if(std::sscanf(t->name,"vq_rest_%d_lookup",&rest)==1) cb=rest+1;
                     auto * ids=t->src[1];
-                    if(cb<0 || cb>=16 || !ids || ids->type!=GGML_TYPE_I32 ||
+                    if(begin!=i) {error_msg="A2824 VQ lookup slice not isolated";return false;}
+                    if(cb<0 || cb>=16 || !t->src[0] || !ids || ids->type!=GGML_TYPE_I32 ||
                        ggml_nelements(ids)!=n_frames || !ggml_is_contiguous(ids) || !ids->buffer) {
                         error_msg="A2824 invalid VQ input binding"; return false;
                     }
@@ -987,6 +992,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fprintf(f,"A2821_VQ_LOOKUP cb=%d index=%d status=%s tested=%zu mismatches=%zu\n",cb,i,bad?"FAIL":!tested?"UNAVAILABLE":"PASS",tested,bad);
                         std::fclose(f);
                     }
+                    if(bad || !tested) {
+                        decoder_stage("A2824_VQ_LOOKUP_GATE_FAIL", i);
+                        error_msg="A2824 VQ lookup numerical mismatch"; return false;
+                    }
+                    decoder_stage("A2824_VQ_LOOKUP_GATE_PASS", i);
                 }
                 if(vq_add_probe && profile.path) {
                     size_t bad=0; double e2=0,r2=0;
