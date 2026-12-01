@@ -752,13 +752,15 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fflush(f); fsync(fileno(f)); std::fclose(f);
                     }
                 }
+                const bool vq_lookup_probe = t->op==GGML_OP_GET_ROWS &&
+                    (!std::strcmp(t->name,"first_emb_raw") || std::strstr(t->name,"_lookup"));
                 const bool projection_probe = t->op == GGML_OP_MUL_MAT &&
                     t->src[0] && t->src[1] && t->src[0]->ne[2]==1 && t->src[1]->ne[2]==1 &&
                     t->src[0]->ne[3]==1 && t->src[1]->ne[3]==1;
                 const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
                 const bool layout_probe = t->op==GGML_OP_CONT && t->src[0] &&
                     t->type==GGML_TYPE_F32 && t->src[0]->type==GGML_TYPE_F32;
-                if (!boundary && !fine && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
+                if (!boundary && !fine && !vq_lookup_probe && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -883,6 +885,33 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                     if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
                         std::fprintf(f,"A2819_A_BOUNDARY name=%s index=%d count=%zu bad=%zu mean=%.9g rms=%.9g peak=%.9g\n",t->name,i,n,bad,sum/std::max<size_t>(1,n-bad),std::sqrt(energy/std::max<size_t>(1,n-bad)),peak);
+                        std::fclose(f);
+                    }
+                }
+                if(vq_lookup_probe) {
+                    int cb=-1, rest=-1;
+                    if(!std::strcmp(t->name,"first_emb_raw")) cb=0;
+                    else if(std::sscanf(t->name,"vq_rest_%d_lookup",&rest)==1) cb=rest+1;
+                    size_t tested=0,bad=0;
+                    auto * book=t->src[0];
+                    if(cb>=0 && cb<16 && book && book->type==GGML_TYPE_F32 &&
+                        t->type==GGML_TYPE_F32 && ggml_is_contiguous(t) &&
+                        book->ne[0]==t->ne[0] && t->ne[1]==n_frames) {
+                        size_t dim=book->ne[0];
+                        std::vector<float> expected(dim),actual(dim);
+                        for(int frame=0;frame<n_frames;frame+=std::max(1,n_frames/8)) {
+                            int32_t id=codebook_input_bufs[cb][frame];
+                            if(id<0 || id>=book->ne[1]) {++bad;continue;}
+                            ggml_backend_tensor_get(book,expected.data(),id*book->nb[1],dim*sizeof(float));
+                            ggml_backend_tensor_get(t,actual.data(),frame*t->nb[1],dim*sizeof(float));
+                            for(size_t k=0;k<dim;++k) {
+                                if(!std::isfinite(actual[k]) || actual[k]!=expected[k]) ++bad;
+                                ++tested;
+                            }
+                        }
+                    }
+                    if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2821_VQ_LOOKUP cb=%d index=%d status=%s tested=%zu mismatches=%zu\n",cb,i,bad?"FAIL":!tested?"UNAVAILABLE":"PASS",tested,bad);
                         std::fclose(f);
                     }
                 }
