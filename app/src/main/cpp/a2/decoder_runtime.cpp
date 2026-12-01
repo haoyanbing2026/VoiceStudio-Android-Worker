@@ -1992,24 +1992,34 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             TileEnv() { if (const char * p = std::getenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES")) { old=p; had=true; } }
                                             ~TileEnv() { if(had) setenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES",old.c_str(),1); else unsetenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES"); }
                                         } tile_env;
+                                        CResources tr{nullptr,nullptr};
+                                        ggml_cgraph * tg=nullptr;
+                                        ggml_tensor * ti=nullptr, * to=nullptr;
+                                        size_t allocated_count=0;
                                         for (size_t pos=0; ok && pos<total; pos+=block) {
                                             const size_t len=std::min(block,total-pos);
                                             const size_t halo=std::min<size_t>(6,pos);
                                             const size_t count=len+halo;
-                                            const std::string size=std::to_string(count);
-                                            if(setenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES",size.c_str(),1)!=0){ok=false;break;}
-                                            CResources tr{nullptr,nullptr};
-                                            auto * tg=decoder_internal::ops::build_graph_impl(*this,n_frames,&tr.ctx);
-                                            tr.sched=ggml_backend_sched_new(backends,nullptr,2,4096,false,true);
-                                            if(!tg||!tr.ctx||!tr.sched){ok=false;break;}
-                                            auto * ti=ggml_graph_get_tensor(tg,"a2818_final_input");
-                                            auto * to=ggml_graph_get_tensor(tg,"a2818_final_audio");
-                                            if(!ti||!to){ok=false;break;}
-                                            ggml_backend_sched_set_tensor_backend(tr.sched,ti,state.backend);
-                                            ggml_backend_sched_set_tensor_backend(tr.sched,to,state.backend);
-                                            ok=ggml_backend_sched_alloc_graph(tr.sched,tg);
-                                            for(int i=0;ok&&i<ggml_graph_n_nodes(tg);++i)
-                                                ok=ggml_backend_sched_get_tensor_backend(tr.sched,ggml_graph_node(tg,i))==state.backend;
+                                            if (allocated_count != count) {
+                                                tr.release();
+                                                tg=nullptr; ti=nullptr; to=nullptr;
+                                                const std::string size=std::to_string(count);
+                                                if(setenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES",size.c_str(),1)!=0){ok=false;break;}
+                                                tg=decoder_internal::ops::build_graph_impl(*this,n_frames,&tr.ctx);
+                                                tr.sched=ggml_backend_sched_new(backends,nullptr,2,4096,false,true);
+                                                if(!tg||!tr.ctx||!tr.sched){ok=false;break;}
+                                                ti=ggml_graph_get_tensor(tg,"a2818_final_input");
+                                                to=ggml_graph_get_tensor(tg,"a2818_final_audio");
+                                                if(!ti||!to){ok=false;break;}
+                                                ggml_backend_sched_set_tensor_backend(tr.sched,ti,state.backend);
+                                                ggml_backend_sched_set_tensor_backend(tr.sched,to,state.backend);
+                                                ok=ggml_backend_sched_alloc_graph(tr.sched,tg);
+                                                for(int i=0;ok&&i<ggml_graph_n_nodes(tg);++i)
+                                                    ok=ggml_backend_sched_get_tensor_backend(tr.sched,ggml_graph_node(tg,i))==state.backend;
+                                                if(ok){allocated_count=count;decoder_stage("A2301_G_TILE_ALLOC",(int)count);}
+                                            } else {
+                                                decoder_stage("A2301_G_TILE_REUSE",(int)count);
+                                            }
                                             if(ok) ok=upload_final_tile(ti,pos-halo,count);
                                             for(int i=0;ok&&i<ggml_graph_n_nodes(tg);++i){
                                                 auto view=ggml_graph_view(tg,i,i+1);
