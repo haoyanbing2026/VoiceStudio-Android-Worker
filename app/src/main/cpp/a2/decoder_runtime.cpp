@@ -1,6 +1,7 @@
 #include "gguf_loader.h"
 #include "audio_tokenizer_decoder.h"
 #include "decoder/decoder_state_internal.h"
+#include "ggml-impl.h" // pinned GGML internal graph view API
 #include "ggml-alloc.h"  // ggml_backend_alloc_ctx_tensors_from_buft
 
 #include <chrono>
