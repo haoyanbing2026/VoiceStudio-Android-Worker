@@ -1683,7 +1683,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 }
                                 if (stagedGpu) {
-                                    val trace = File(checkpoint.absolutePath + ".stages")
+                                    val trace = nativeTrace
                                     val lines = if (trace.isFile) trace.readLines() else emptyList()
                                     val lost = lines.any { it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true) } ||
                                         outcome.errorMsg.orEmpty().contains("DeviceLost", true) ||
