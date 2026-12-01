@@ -404,6 +404,7 @@ bool load_tensor_data_from_file(
     const size_t data_offset = gguf_get_data_offset(ctx);
     const int64_t n_tensors = gguf_get_n_tensors(ctx);
     std::vector<uint8_t> read_buf;
+    std::vector<uint8_t> stream_buf(64 * 1024);
     
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char * name = gguf_get_tensor_name(ctx, i);
@@ -421,7 +422,7 @@ bool load_tensor_data_from_file(
         constexpr size_t block = 64 * 1024;
         const bool stream_decoder = device_buffer && std::strncmp(name,"tok_dec.",8)==0 &&
             std::strncmp(name,"tok_dec.vq_",11)!=0;
-        read_buf.resize(stream_decoder ? std::min(block,nbytes) : nbytes);
+        if (!stream_decoder) read_buf.resize(nbytes);
 
 #ifdef _WIN32
         if (_fseeki64(f, (int64_t)data_offset + (int64_t)offset, SEEK_SET) != 0) {
@@ -437,14 +438,14 @@ bool load_tensor_data_from_file(
         if (stream_decoder) {
             for (size_t pos=0; pos<nbytes; pos+=block) {
                 const size_t len=std::min(block,nbytes-pos);
-                if (fread(read_buf.data(),1,len,f)!=len) {
+                if (fread(stream_buf.data(),1,len,f)!=len) {
                     error_msg="Failed to read decoder weight block: "+std::string(name)+" offset="+std::to_string(pos);
                     fclose(f);
                     ggml_backend_synchronize(backend);
                     ggml_backend_free(backend);
                     return false;
                 }
-                ggml_backend_tensor_set(tensor,read_buf.data(),pos,len);
+                ggml_backend_tensor_set(tensor,stream_buf.data(),pos,len);
                 ggml_backend_synchronize(backend);
             }
             continue;
@@ -483,6 +484,8 @@ bool load_tensor_data_from_file(
         }
     }
     
+    std::vector<uint8_t>().swap(read_buf);
+    std::vector<uint8_t>().swap(stream_buf);
     ggml_backend_synchronize(backend);
     if (!ggml_backend_buffer_is_host(buffer)) {
         constexpr size_t block=64*1024;
