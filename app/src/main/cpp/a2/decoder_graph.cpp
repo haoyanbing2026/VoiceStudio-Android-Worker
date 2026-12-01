@@ -53,7 +53,9 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     const bool dec3_only = dec3_stage && std::strcmp(dec3_stage, "1") == 0;
     const char * dec4_stage = std::getenv("VOICESTUDIO_DECODER_DEC4_ONLY");
     const bool dec4_only = dec4_stage && std::strcmp(dec4_stage, "1") == 0;
-    const bool owned_meta = dec4_only || dec3_only || dec2_only || dec1_only || (isolated_stage && std::strcmp(isolated_stage, "1") == 0);
+    const char * final_stage = std::getenv("VOICESTUDIO_DECODER_FINAL_ONLY");
+    const bool final_only = final_stage && std::strcmp(final_stage, "1") == 0;
+    const bool owned_meta = final_only || dec4_only || dec3_only || dec2_only || dec1_only || (isolated_stage && std::strcmp(isolated_stage, "1") == 0);
     struct ggml_init_params params = {
         /*.mem_size   =*/ state.compute_meta.size(),
         /*.mem_buffer =*/ owned_meta ? nullptr : state.compute_meta.data(),
@@ -62,6 +64,35 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     struct ggml_context * ctx0 = ggml_init(params);
     struct ggml_cgraph * gf = ggml_new_graph_custom(ctx0, QWEN3_TTS_DEC_MAX_NODES, false);
+
+    // A2.28.18: final waveform head, using the live DEC4 feature.
+    if (final_only) {
+        if (n_frames <= 0 || n_frames > 1024) {
+            ggml_free(ctx0);
+            if (graph_ctx_out) *graph_ctx_out = nullptr;
+            return nullptr;
+        }
+        auto * input = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32,
+            (int64_t)n_frames * 1920, model.dec_blocks[3].conv_t_w->ne[1], 1, 1);
+        ggml_set_name(input, "a2818_final_input");
+        ggml_set_input(input);
+        auto * cur = input;
+        if (model.dec5_snake_alpha)
+            cur = apply_snake(ctx0, cur, model.dec5_snake_alpha, model.dec5_snake_beta,
+                              model.dec5_snake_alpha_exp, model.dec5_snake_inv_beta_exp);
+        cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
+        cur = ggml_conv_1d(ctx0, as_f16_conv_weight(ctx0, model.dec6_conv_w), cur, 1, 0, 1);
+        if (model.dec6_conv_b)
+            cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, model.dec6_conv_b, 1, 1, 1));
+        cur = ggml_tanh(ctx0, cur);
+        cur = ggml_dup(ctx0, ggml_reshape_1d(ctx0, cur, cur->ne[0]));
+        ggml_set_name(cur, "a2818_final_audio");
+        ggml_set_output(cur);
+        ggml_build_forward_expand(gf, cur);
+        if (graph_ctx_out) *graph_ctx_out = ctx0;
+        else ggml_free(ctx0);
+        return gf;
+    }
 
     // A2.28.14: isolated DEC1 graph, input is the live DEC0 feature tensor.
     if (dec1_only || dec2_only || dec3_only || dec4_only) {
