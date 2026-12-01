@@ -240,10 +240,9 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     ggml_set_name(cur, "upsample_output");
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cur);
 
-    // Standalone graph A: terminate before any DEC0 operation.
+    // A2.28.3: expose materialized Upsample directly, retaining cache output name.
     if (const char * stage = std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY");
         stage && std::strcmp(stage, "1") == 0) {
-        cur = ggml_dup(ctx0, cur);
         ggml_set_name(cur, "audio");
         ggml_set_output(cur);
         ggml_build_forward_expand(gf, cur);

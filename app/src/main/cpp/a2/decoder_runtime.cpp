@@ -172,7 +172,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     const bool graph_a_gpu_output = graph_a_stage && std::strcmp(graph_a_stage, "1") == 0 && state.backend_cpu;
     if (state.backend_cpu) {
         auto * output = state.decode_audio_tensor;
-        if (!output || output->op != GGML_OP_DUP) {
+        if (!output || (graph_a_gpu_output ?
+            (output->op != GGML_OP_ADD || output->view_src) :
+            output->op != GGML_OP_DUP)) {
             error_msg = "Missing independent decoder readback node";
             return false;
         }
@@ -646,7 +648,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         if (valid && state.backend &&
             ggml_backend_get_device(state.backend) &&
             ggml_backend_dev_type(ggml_backend_get_device(state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-            auto * source = ggml_graph_get_tensor(gf, "upsample_output");
+            auto * source = audio_tensor; // A2.28.3 direct Upsample output
             auto * source_backend = source ?
                 ggml_backend_sched_get_tensor_backend(state.sched, source) : nullptr;
             if (source && source->buffer && source_backend == state.backend &&
