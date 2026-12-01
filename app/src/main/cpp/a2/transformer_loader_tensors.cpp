@@ -38,7 +38,9 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
 
     // Optional shared QKV storage. Default off until Vulkan validation.
     const char * fuse_env = std::getenv("VOICESTUDIO_PREDICTOR_FUSED_QKV");
-    const bool fuse_qkv = fuse_env && std::strcmp(fuse_env, "1") == 0 && !impl->skip_ggml_code_pred_layers;
+    const char * cpu_fusion_env = std::getenv("VOICESTUDIO_PREDICTOR_CPU_FUSION");
+    const bool cpu_fusion = cpu_fusion_env && std::strcmp(cpu_fusion_env, "1") == 0;
+    const bool fuse_qkv = ((fuse_env && std::strcmp(fuse_env, "1") == 0) || cpu_fusion) && !impl->skip_ggml_code_pred_layers;
     std::vector<ggml_tensor *> packed_qkv(cfg.code_pred_layers, nullptr);
     const int64_t q_rows = cfg.code_pred_n_attention_heads * cfg.code_pred_head_dim;
     const int64_t kv_rows = cfg.code_pred_n_key_value_heads * cfg.code_pred_head_dim;
@@ -62,7 +64,7 @@ bool transformer_internal::ops::create_tensors(TTSTransformer & self, struct ggu
     }
 
     const char * ffn_env = std::getenv("VOICESTUDIO_PREDICTOR_FUSED_FFN");
-    const bool fuse_ffn = ffn_env && std::strcmp(ffn_env, "1") == 0 && !impl->skip_ggml_code_pred_layers;
+    const bool fuse_ffn = ((ffn_env && std::strcmp(ffn_env, "1") == 0) || cpu_fusion) && !impl->skip_ggml_code_pred_layers;
     std::vector<ggml_tensor *> packed_ffn(cfg.code_pred_layers, nullptr);
     const int64_t ffn_rows = cfg.code_pred_intermediate_size;
     if (fuse_ffn) {
