@@ -780,12 +780,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     for(int frame=0;valid && frame<n_frames;frame+=std::max(1,n_frames/8)) {
                         std::fill(rest.begin(),rest.end(),0);
                         for(int cb=0;cb<16;++cb) {
-                            char name[32]; std::snprintf(name,sizeof(name),"codes_cb%d",cb);
-                            auto * ids=ggml_graph_get_tensor(gf,name);
                             auto * book=cb==0?model.vq_first_codebook:model.vq_rest_codebook[cb-1];
                             int32_t id=-1;
-                            if(!ids || !book || book->type!=GGML_TYPE_F32 || book->ne[0]!=(int64_t)dim) {valid=false;break;}
-                            ggml_backend_tensor_get(ids,&id,frame*sizeof(id),sizeof(id));
+                            if(!book || book->type!=GGML_TYPE_F32 || book->ne[0]!=(int64_t)dim) {valid=false;break;}
+                            id=codebook_input_bufs[cb][frame];
                             if(id<0 || id>=book->ne[1]) {valid=false;break;}
                             ggml_backend_tensor_get(book,row.data(),id*book->nb[1],dim*sizeof(float));
                             if(cb==0) first=row; else for(size_t k=0;k<dim;++k) rest[k]+=row[k];
