@@ -813,6 +813,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_MARK_WEIGHTS", if (markWeights) "1" else "0", true)
                         stageFile.appendText("\nA222_DECODER_POLICY mark_weights=$markWeights\n")
                         stageFile.appendText("A253_VULKAN_POLICY active=${VulkanPolicyApplication.activeMode}\n")
+                        val vkFlags = listOf("GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2", "GGML_VK_DISABLE_ASYNC")
+                        val actualFlags = vkFlags.filter { android.system.Os.getenv(it) != null }.toSet()
+                        val expectedFlags = when (VulkanPolicyApplication.activeMode) {
+                            "compatible" -> vkFlags.take(2).toSet()
+                            "synchronous" -> setOf(vkFlags[2])
+                            else -> emptySet()
+                        }
+                        stageFile.appendText("A253_VULKAN_ENV present=${actualFlags.sorted().joinToString(",")} expected=${expectedFlags.sorted().joinToString(",")} match=${actualFlags == expectedFlags}\n")
+                        check(actualFlags == expectedFlags) { "Vulkan startup environment mismatch; restart required" }
                         stageFile.appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", stageFile.absolutePath, true)
                             if (probe) {
@@ -850,7 +859,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (probe) {
                                 val tag = if (cpuProbe) "cpu" else "vulkan"
                                 val policy = if (benchmark) "bench-$tag-t${_uiState.value.decoderThreads}-${cpuOp.ifEmpty { "AUTO" }}-deep$deepProfile${if (skipCopy) "-skipcopy" else ""}${if (markWeights) "-markweights" else ""}${if (chunkDec0) "-dec0chunk128" else ""}" else tag
-                                val output = File(path + ".$policy.f32")
+                                val modeSuffix = if (VulkanPolicyApplication.activeMode == "standard") "" else "-vk-${VulkanPolicyApplication.activeMode}"
+                                val output = File(path + ".$policy$modeSuffix.f32")
                                 val tmp = File(output.absolutePath + ".tmp")
                                 val bytes = java.nio.ByteBuffer.allocate(audio.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
                                 bytes.asFloatBuffer().put(audio)
