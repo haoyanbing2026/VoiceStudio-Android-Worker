@@ -1653,6 +1653,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val stagedGpu = request.selectedBackendId == "hybrid"
                                 val decoderPolicy = mapOf(
                                     "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
+                                    "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
                                     "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
                                     "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
                                     "VOICESTUDIO_DECODER_PROFILE" to "1",
