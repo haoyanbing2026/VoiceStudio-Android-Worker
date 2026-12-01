@@ -219,13 +219,14 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         cb_codes_tensors[cb] = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_frames);
         ggml_set_name(cb_codes_tensors[cb], cb_names[cb]);
         ggml_set_input(cb_codes_tensors[cb]);
+        ggml_set_output(cb_codes_tensors[cb]);
     }
 
     struct ggml_tensor * first_codes = cb_codes_tensors[0];
 
     struct ggml_tensor * first_emb = ggml_get_rows(ctx0, model.vq_first_codebook, first_codes);
     ggml_set_name(first_emb, "first_emb_raw");
-    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(first_emb);
+    ggml_set_output(first_emb);
 
     struct ggml_tensor * rest_emb[15];
     for (int cb = 0; cb < 15; ++cb) {
@@ -233,7 +234,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         rest_emb[cb] = ggml_get_rows(ctx0, model.vq_rest_codebook[cb], cb_codes);
 
         ggml_format_name(rest_emb[cb], "vq_rest_%02d_lookup", cb);
-        if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(rest_emb[cb]);
+        ggml_set_output(rest_emb[cb]);
     }
 
     struct ggml_tensor * first_emb_2d = ggml_reshape_2d(ctx0, first_emb, cfg.codebook_dim, n_frames);
@@ -243,7 +244,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
                                                                 cfg.codebook_dim, cfg.hidden_dim);
     struct ggml_tensor * first_proj_2d = ggml_mul_mat(ctx0, first_proj_weight_2d, first_emb_2d);
     ggml_set_name(first_proj_2d, "first_proj_2d");
-    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(first_proj_2d);
+    ggml_set_output(first_proj_2d);
 
     struct ggml_tensor * rest_proj_weight_2d = ggml_reshape_2d(ctx0, model.vq_rest_output_proj,
                                                                cfg.codebook_dim, cfg.hidden_dim);
@@ -268,23 +269,23 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
         struct ggml_tensor * cb_proj_2d = ggml_mul_mat(ctx0, rest_proj_weight_2d, cb_emb_2d);
         ggml_format_name(cb_proj_2d, "vq_rest_%02d_matmul", cb);
-        if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cb_proj_2d);
+        ggml_set_output(cb_proj_2d);
 
         if (rest_proj_2d == nullptr) {
             rest_proj_2d = cb_proj_2d;
         } else {
             rest_proj_2d = ggml_add(ctx0, rest_proj_2d, cb_proj_2d);
             ggml_format_name(rest_proj_2d, "vq_rest_%02d_sum", cb);
-            if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(rest_proj_2d);
+            ggml_set_output(rest_proj_2d);
         }
     }
 #endif
     ggml_set_name(rest_proj_2d, "rest_proj_2d");
-    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(rest_proj_2d);
+    ggml_set_output(rest_proj_2d);
 
     struct ggml_tensor * latent_2d = ggml_add(ctx0, first_proj_2d, rest_proj_2d);
     ggml_set_name(latent_2d, "latent_2d");
-    if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(latent_2d);
+    ggml_set_output(latent_2d);
 
     struct ggml_tensor * latent_t = ggml_transpose(ctx0, latent_2d);
     ggml_set_name(latent_t, "latent_t");
