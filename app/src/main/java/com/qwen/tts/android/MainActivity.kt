@@ -711,6 +711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun benchmarkDecoderSkipCopy() = runCodecRecovery(true, false, true, false, "", true)
     fun benchmarkDecoderMarkWeights() = runCodecRecovery(true, false, true, markWeights = true)
     fun benchmarkDecoderGraphHandoff() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, graphHandoff = true)
+    fun benchmarkDecoderGraphHandoffDeep() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, graphHandoff = true, deepAudit = true)
     fun benchmarkDecoderConcatPrefix() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true, prefixOnly = true, concatPad = true)
     fun benchmarkDecoderPrefix() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true, prefixOnly = true)
     fun benchmarkDecoderChunkedDec0() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true)
@@ -736,13 +737,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
-                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false, chunkDec0: Boolean = false, prefixOnly: Boolean = false, concatPad: Boolean = false, graphHandoff: Boolean = false) {
+                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false, chunkDec0: Boolean = false, prefixOnly: Boolean = false, concatPad: Boolean = false, graphHandoff: Boolean = false, deepAudit: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         if (nativeDeviceLost) {
             _uiState.update { it.copy(status = "Vulkan device lost; force stop and restart app", error = "Restart required before another decoder test") }
             return
         }
-        val testName = if (graphHandoff) "GPU Graph A to B handoff" else if (concatPad) "GPU DEC0 CONCAT diagnostic" else if (prefixOnly) "GPU DEC0 prefix diagnostic" else if (chunkDec0) "GPU chunked DEC0" else if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
+        val testName = if (graphHandoff) (if (deepAudit) "GPU Graph A to B deep audit" else "GPU Graph A to B fast audit") else if (concatPad) "GPU DEC0 CONCAT diagnostic" else if (prefixOnly) "GPU DEC0 prefix diagnostic" else if (chunkDec0) "GPU chunked DEC0" else if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
         _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "", decoderTestMetrics = "") }
         val testId = java.util.UUID.randomUUID().toString()
         val testDir = File(getApplication<Application>().filesDir, "decoder-tests")
@@ -809,6 +810,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         native.setCpuThreads(selectedCpuThreadCount())
                         try {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
+                        android.system.Os.setenv("VOICESTUDIO_DECODER_DEEP_AUDIT", if (deepAudit) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_CPU_OP", cpuOp, true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY", if (skipCopy) "1" else "0", true)
@@ -944,6 +946,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             audio
                         } finally {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")
+                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_DEEP_AUDIT")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_PROFILE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_CPU_OP")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY")
@@ -2869,6 +2872,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         Text("Build: ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = viewModel::benchmarkDecoderGraphHandoff,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU Graph A to B") }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderGraphHandoffDeep,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU Graph A to B - Deep Audit") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderConcatPrefix,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU DEC0 CONCAT") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderPrefix,
