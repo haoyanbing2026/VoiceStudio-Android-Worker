@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -1655,6 +1656,12 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         }
     } else if (!self.audio_decoder_.decode(decoder_code_data, decoder_frames, result.audio)) {
         result.error_msg = "Failed to decode speech codes: " + self.audio_decoder_.get_error();
+        return result;
+    }
+    if (staged_gpu_decode && !std::all_of(result.audio.begin(), result.audio.end(),
+        [](float v) { return std::isfinite(v); })) {
+        result.audio.clear();
+        result.error_msg = "A2.29.3 staged GPU decoder produced nonfinite audio";
         return result;
     }
     if (staged_gpu_decode && result.audio.size() != (size_t)decoder_frames * qwen3_tts_codec_hop_length) {
