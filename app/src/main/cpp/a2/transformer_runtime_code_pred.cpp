@@ -35,6 +35,18 @@ thread_local PredictorRopeTable predictor_rope_table;
 // Scratch storage is private to the inference thread; every upload is fully overwritten.
 struct PredictorScratch {
     std::vector<float> logits, mask;
+    std::vector<float> prefill_mask32, step_masks32;
+    int mask_ctx = 0;
+    void ensure_masks(int n_ctx, const std::vector<ggml_fp16_t> & prefill,
+                      const std::vector<ggml_fp16_t> & steps) {
+        if (mask_ctx == n_ctx && prefill_mask32.size() == prefill.size() &&
+            step_masks32.size() == steps.size()) return;
+        prefill_mask32.resize(prefill.size());
+        step_masks32.resize(steps.size());
+        for (size_t i=0;i<prefill.size();++i) prefill_mask32[i]=ggml_fp16_to_fp32(prefill[i]);
+        for (size_t i=0;i<steps.size();++i) step_masks32[i]=ggml_fp16_to_fp32(steps[i]);
+        mask_ctx=n_ctx;
+    }
     std::vector<uint8_t> zero_bytes;
 };
 thread_local PredictorScratch predictor_scratch;
@@ -578,10 +590,9 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 ggml_backend_sched_reset(impl_->state.sched);
                 return false;
             }
-            auto & mask32 = predictor_scratch.mask;
-            const auto & source_mask = impl_->state.code_pred_prefill_mask;
-            mask32.resize(source_mask.size());
-            for (size_t i = 0; i < source_mask.size(); ++i) mask32[i] = ggml_fp16_to_fp32(source_mask[i]);
+            predictor_scratch.ensure_masks(impl_->state.code_pred_cache.n_ctx,
+                impl_->state.code_pred_prefill_mask,impl_->state.code_pred_step_masks);
+            const auto & mask32 = predictor_scratch.prefill_mask32;
             ggml_backend_tensor_set(inp_mask, mask32.data(), 0, mask32.size() * sizeof(float));
         }
 #ifdef QWEN3_TTS_TIMING
@@ -777,11 +788,10 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         struct ggml_tensor * inp_mask = ggml_graph_get_tensor(gf, "inp_mask");
         if (inp_mask) {
             const size_t n_ctx = (size_t) impl_->state.code_pred_cache.n_ctx;
-            const ggml_fp16_t * mask = impl_->state.code_pred_step_masks.data() + (size_t) step * n_ctx;
-            auto & mask32 = predictor_scratch.mask;
-            mask32.resize(n_ctx);
-            for (int i = 0; i < n_ctx; ++i) mask32[i] = ggml_fp16_to_fp32(mask[i]);
-            ggml_backend_tensor_set(inp_mask, mask32.data(), 0, mask32.size() * sizeof(float));
+            predictor_scratch.ensure_masks(impl_->state.code_pred_cache.n_ctx,
+                impl_->state.code_pred_prefill_mask,impl_->state.code_pred_step_masks);
+            ggml_backend_tensor_set(inp_mask, predictor_scratch.step_masks32.data() + (size_t)step*n_ctx,
+                0, n_ctx*sizeof(float));
         }
 #ifdef QWEN3_TTS_TIMING
         t1 = clk::now();
