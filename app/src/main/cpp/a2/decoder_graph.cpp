@@ -72,8 +72,20 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             if (graph_ctx_out) *graph_ctx_out = nullptr;
             return nullptr;
         }
+        int64_t final_samples = (int64_t)n_frames * 1920;
+        // A2.30.1: optional bounded final-head tile, including its causal halo.
+        if (const char * tile = std::getenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES")) {
+            char * end = nullptr;
+            const long requested = std::strtol(tile, &end, 10);
+            if (end == tile || *end != '\0' || requested <= 0 || requested > final_samples) {
+                ggml_free(ctx0);
+                if (graph_ctx_out) *graph_ctx_out = nullptr;
+                return nullptr;
+            }
+            final_samples = requested;
+        }
         auto * input = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32,
-            (int64_t)n_frames * 1920, model.dec_blocks[3].conv_t_w->ne[1], 1, 1);
+            final_samples, model.dec_blocks[3].conv_t_w->ne[1], 1, 1);
         ggml_set_name(input, "a2818_final_input");
         ggml_set_input(input);
         auto * cur = input;
