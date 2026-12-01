@@ -628,6 +628,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 auto * t = ggml_graph_node(gf, i);
                 const bool boundary = !std::strcmp(t->name, "vq_output") ||
                     !std::strcmp(t->name, "pre_conv_output") ||
+                    !std::strcmp(t->name, "pre_tfm_input") ||
+                    !std::strncmp(t->name, "a2820_tfm_layer_", 15) ||
                     !std::strcmp(t->name, "pre_tfm_output") ||
                     !std::strcmp(t->name, "a289_upsample_0") || i == count - 1;
                 if (fine && profile.path) {
@@ -740,6 +742,19 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fclose(f);
                     }
                     vq_reference_input.clear();
+                }
+                if (!std::strcmp(t->name,"pre_tfm_input")) {
+                    auto * pos=ggml_graph_get_tensor(gf,"positions");
+                    size_t bad=0;
+                    if(pos && pos->type==GGML_TYPE_I32 && ggml_nelements(pos)==n_frames) {
+                        std::vector<int32_t> ids(n_frames);
+                        ggml_backend_tensor_get(pos,ids.data(),0,ids.size()*sizeof(int32_t));
+                        for(int j=0;j<n_frames;++j) if(ids[j]!=j) ++bad;
+                        if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                            std::fprintf(f,"A2820_POSITION_CHECK status=%s frames=%d mismatches=%zu\n",bad?"FAIL":"PASS",n_frames,bad);
+                            std::fclose(f);
+                        }
+                    } else decoder_stage("A2820_POSITION_CHECK_UNAVAILABLE",n_frames);
                 }
                 // A2.28.19: inspect live boundary values before the next slice.
                 if (boundary && t->buffer && ggml_is_contiguous(t) && t->type == GGML_TYPE_F32) {
