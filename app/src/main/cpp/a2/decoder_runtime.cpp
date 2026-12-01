@@ -683,10 +683,33 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         }
     };
     // Wall-clock measurements, not Vulkan hardware timestamps.
+    struct TimingSummary {
+        long long us[7][3] = {};
+        unsigned calls[7][3] = {};
+        ~TimingSummary() {
+            if (const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f=std::fopen(path,"a")) {
+                    for(int i=0;i<7;++i) {
+                        if(!calls[i][0] && !calls[i][1] && !calls[i][2]) continue;
+                        std::fprintf(f,"A292_SUMMARY stage=%c compute_us=%lld sync_us=%lld health_us=%lld compute_calls=%u sync_calls=%u health_calls=%u\n",
+                            'A'+i,us[i][0],us[i][1],us[i][2],calls[i][0],calls[i][1],calls[i][2]);
+                    }
+                    std::fclose(f);
+                }
+            }
+        }
+    } timing_summary;
     char timing_stage = 'A';
     auto timing_log = [&](const char * kind, int index, std::chrono::steady_clock::time_point start) {
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count();
+        const int stage_index=timing_stage-'A';
+        const int kind_index=!std::strcmp(kind,"compute_call")?0:!std::strcmp(kind,"sync")?1:2;
+        if(stage_index>=0 && stage_index<7) {
+            timing_summary.us[stage_index][kind_index]+=us;
+            ++timing_summary.calls[stage_index][kind_index];
+        }
+        if(!deep_audit) return;
         if (const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
             if (FILE * f=std::fopen(path,"a")) {
                 std::fprintf(f,"A292_TIMING stage=%c kind=%s index=%d us=%lld\n",timing_stage,kind,index,(long long)us);
@@ -1368,7 +1391,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                 if (FILE * f = std::fopen(path, "a")) {
                                     std::fprintf(f, "A2811_B_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
-                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                    std::fflush(f); if (deep_audit) fsync(fileno(f)); std::fclose(f);
                                 }
                             }
                             auto view = ggml_graph_view(graph_b, i, i + 1);
@@ -1527,7 +1550,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                 if (FILE * f = std::fopen(path, "a")) {
                                     std::fprintf(f, "A2814_C_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
-                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                    std::fflush(f); if (deep_audit) fsync(fileno(f)); std::fclose(f);
                                 }
                             }
                             auto view = ggml_graph_view(gc, i, i + 1);
@@ -1595,7 +1618,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                         if (FILE * f = std::fopen(path, "a")) {
                                             std::fprintf(f, "A2815_D_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
-                                            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                            std::fflush(f); if (deep_audit) fsync(fileno(f)); std::fclose(f);
                                         }
                                     }
                                     auto view = ggml_graph_view(gd, i, i+1);
@@ -1663,7 +1686,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                             if (FILE * f = std::fopen(path, "a")) {
                                                 std::fprintf(f, "A2816_E_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
-                                                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                                std::fflush(f); if (deep_audit) fsync(fileno(f)); std::fclose(f);
                                             }
                                         }
                                         auto view = ggml_graph_view(ge, i, i+1);
@@ -1731,7 +1754,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                                 if (FILE * f = std::fopen(path, "a")) {
                                                     std::fprintf(f, "A2817_F_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
-                                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                                    std::fflush(f); if (deep_audit) fsync(fileno(f)); std::fclose(f);
                                                 }
                                             }
                                             auto view = ggml_graph_view(gf4, i, i+1);
@@ -1799,7 +1822,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                                 if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                                     if (FILE * f = std::fopen(path, "a")) {
                                                         std::fprintf(f, "A2818_G_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
-                                                        std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                                        std::fflush(f); if (deep_audit) fsync(fileno(f)); std::fclose(f);
                                                     }
                                                 }
                                                 auto view = ggml_graph_view(graph, i, i+1);
