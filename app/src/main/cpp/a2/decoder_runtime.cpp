@@ -763,7 +763,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
                 const bool layout_probe = t->op==GGML_OP_CONT && t->src[0] &&
                     t->type==GGML_TYPE_F32 && t->src[0]->type==GGML_TYPE_F32;
-                if (!boundary && !fine && !vq_lookup_probe && !vq_add_probe && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
+                if (!boundary && !fine && !vq_lookup_probe && !vq_add_probe && !(i+1<count && ggml_graph_node(gf,i+1)->op==GGML_OP_ADD && (std::strstr(ggml_graph_node(gf,i+1)->name,"vq_rest_") || !std::strcmp(ggml_graph_node(gf,i+1)->name,"rest_proj_2d") || !std::strcmp(ggml_graph_node(gf,i+1)->name,"latent_2d"))) && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D && t->op!=GGML_OP_CONCAT && t->op!=GGML_OP_IM2COL) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -785,6 +785,21 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             std::fprintf(f,"A2822_VQ_IDS cb=%d index=%d status=%s tested=%d mismatches=%zu first_actual=%d first_expected=%d\n",cb,i,bad?"FAIL":"PASS",n_frames,bad,actual[0],codebook_input_bufs[cb][0]);
                             std::fclose(f);
                         }
+                    }
+                }
+                std::vector<float> vq_add_expected;
+                if(vq_add_probe && begin==i) {
+                    auto * x=t->src[0]; auto * y=t->src[1];
+                    if(x && y && x->type==GGML_TYPE_F32 && y->type==GGML_TYPE_F32 &&
+                       t->type==GGML_TYPE_F32 && ggml_is_contiguous(x) && ggml_is_contiguous(y) &&
+                       ggml_is_contiguous(t) && ggml_nelements(x)==ggml_nelements(t) &&
+                       ggml_nelements(y)==ggml_nelements(t)) {
+                        size_t n=ggml_nelements(t);
+                        std::vector<float> lhs(n),rhs(n);
+                        ggml_backend_tensor_get(x,lhs.data(),0,n*sizeof(float));
+                        ggml_backend_tensor_get(y,rhs.data(),0,n*sizeof(float));
+                        vq_add_expected.resize(n);
+                        for(size_t j=0;j<n;++j) vq_add_expected[j]=lhs[j]+rhs[j];
                     }
                 }
                 auto view = ggml_graph_view(gf, begin, i + 1);
@@ -934,6 +949,23 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                     if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
                         std::fprintf(f,"A2821_VQ_LOOKUP cb=%d index=%d status=%s tested=%zu mismatches=%zu\n",cb,i,bad?"FAIL":!tested?"UNAVAILABLE":"PASS",tested,bad);
+                        std::fclose(f);
+                    }
+                }
+                if(vq_add_probe && profile.path) {
+                    size_t bad=0; double e2=0,r2=0;
+                    if(!vq_add_expected.empty()) {
+                        std::vector<float> actual(vq_add_expected.size());
+                        ggml_backend_tensor_get(t,actual.data(),0,actual.size()*sizeof(float));
+                        for(size_t j=0;j<actual.size();++j) {
+                            double ref=vq_add_expected[j], d=actual[j]-ref;
+                            if(!std::isfinite(actual[j]) || !std::isfinite(ref)) ++bad;
+                            e2+=d*d; r2+=ref*ref;
+                        }
+                    }
+                    double rel=std::sqrt(e2/std::max(r2,1e-20));
+                    if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2822_VQ_ADD_SNAPSHOT index=%d name=%s status=%s tested=%zu relative_rmse=%.9g\n",i,t->name,vq_add_expected.empty()?"UNAVAILABLE":bad||!std::isfinite(rel)||rel>0.00001?"FAIL":"PASS",vq_add_expected.size(),rel);
                         std::fclose(f);
                     }
                 }
