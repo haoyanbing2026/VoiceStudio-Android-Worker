@@ -734,6 +734,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
                                  benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
+        if (nativeDeviceLost) {
+            _uiState.update { it.copy(status = "Vulkan device lost; force stop and restart app", error = "Restart required before another decoder test") }
+            return
+        }
         val testName = if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
         _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "", decoderTestMetrics = "") }
         val testId = java.util.UUID.randomUUID().toString()
@@ -889,7 +893,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_THREADS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                         }
-                    } finally { native.close() }
+                    } catch (e: Throwable) {
+                        val lost = e.message.orEmpty().contains("DeviceLost", true) ||
+                            e.message.orEmpty().contains("VK_ERROR_DEVICE_LOST", true) ||
+                            runCatching { stageFile.useLines { lines -> lines.any {
+                                it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true)
+                            } } }.getOrDefault(false)
+                        if (lost) {
+                            nativeDeviceLost = true
+                            runCatching { stageFile.appendText("\nA224_DEVICE_LOST restart_required=1\n") }
+                        }
+                        throw e
+                    } finally {
+                        if (!nativeDeviceLost) native.close()
+                    }
                 }
             }
             ticker.cancel()
@@ -913,7 +930,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 saveDecoderTestState()
                 playAudio()
             }, onFailure = { e ->
-                _uiState.update { it.copy(busy = false, decoderTestState = if (e is kotlinx.coroutines.CancellationException) "INTERRUPTED" else "FAILED", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = e.message ?: e.javaClass.simpleName, status = "Recovery failed", error = e.message) }
+                _uiState.update { it.copy(busy = false, decoderTestState = if (e is kotlinx.coroutines.CancellationException) "INTERRUPTED" else "FAILED", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = e.message ?: e.javaClass.simpleName, loaded = if (nativeDeviceLost) false else it.loaded, activeBackendName = if (nativeDeviceLost) null else it.activeBackendName, status = if (nativeDeviceLost) "Vulkan device lost; force stop and restart app" else "Recovery failed", error = e.message) }
                 saveDecoderTestState()
             })
         }
