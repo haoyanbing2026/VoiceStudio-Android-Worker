@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "audio_tokenizer_decoder.h"
 #include <cstdlib>
 #include <cstring>
@@ -67,7 +68,21 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         auto * padded = ggml_pad_ext(ctx0, latent, 6, 0, 0, 0, 0, 0, 0, 0);
         ggml_set_name(padded, "a274_dec0_pad");
         auto * weight = as_f16_conv_weight(ctx0, model.dec0_conv_w);
-        auto * dec0 = ggml_conv_1d(ctx0, weight, padded, 1, 0, 1);
+        // A2.28.12: preserve ggml_conv_1d operand order and split output channels.
+        auto * col = ggml_im2col(ctx0, weight, padded, 1, 0, 0, 0, 1, 0, false, GGML_TYPE_F16);
+        ggml_set_name(col, "a2812_im2col");
+        auto * x = ggml_reshape_2d(ctx0, col, col->ne[0], col->ne[1] * col->ne[2]);
+        auto * w = ggml_reshape_2d(ctx0, weight, weight->ne[0] * weight->ne[1], weight->ne[2]);
+        ggml_tensor * joined = nullptr;
+        const int64_t chunk = (w->ne[1] + 3) / 4;
+        for (int64_t start = 0; start < w->ne[1]; start += chunk) {
+            const int64_t len = std::min(chunk, w->ne[1] - start);
+            auto * part = ggml_view_2d(ctx0, w, w->ne[0], len, w->nb[1], start * w->nb[1]);
+            auto * mm = ggml_mul_mat(ctx0, x, part);
+            ggml_format_name(mm, "a2812_dec0_mm_%d", (int)(start / chunk));
+            joined = joined ? ggml_concat(ctx0, joined, mm, 1) : mm;
+        }
+        auto * dec0 = ggml_reshape_3d(ctx0, joined, col->ne[1], weight->ne[2], col->ne[2]);
         if (model.dec0_conv_b)
             dec0 = ggml_add(ctx0, dec0,
                 ggml_reshape_3d(ctx0, model.dec0_conv_b, 1, cfg.decoder_dim, 1));
