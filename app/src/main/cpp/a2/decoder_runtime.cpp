@@ -138,6 +138,15 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         }
         if(!valid) {error_msg="VQ loaded weight validation failed";return false;}
     }
+    // Graph B consumes an explicit GPU snapshot, never an uninitialized latent.
+    // Reject direct entry until the two-stage handoff is wired.
+    if (const char * stage = std::getenv("VOICESTUDIO_DECODER_DEC0_ONLY");
+        stage && std::strcmp(stage, "1") == 0) {
+        samples.clear();
+        error_msg = "Standalone DEC0 requires a verified Graph A GPU snapshot";
+        decoder_stage("A274_DEC0_HANDOFF_REQUIRED", n_frames);
+        return false;
+    }
     decoder_stage("GRAPH_BUILD_BEGIN", n_frames);
     if (!decoder_internal::ops::ensure_cached_decode_graph(*this, n_frames)) {
         return false;
