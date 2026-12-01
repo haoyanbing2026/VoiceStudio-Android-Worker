@@ -684,15 +684,15 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     };
     // Wall-clock measurements, not Vulkan hardware timestamps.
     struct TimingSummary {
-        long long us[7][3] = {};
-        unsigned calls[7][3] = {};
+        long long us[7][4] = {};
+        unsigned calls[7][4] = {};
         ~TimingSummary() {
             if (const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                 if (FILE * f=std::fopen(path,"a")) {
                     for(int i=0;i<7;++i) {
-                        if(!calls[i][0] && !calls[i][1] && !calls[i][2]) continue;
-                        std::fprintf(f,"A292_SUMMARY stage=%c compute_us=%lld sync_us=%lld health_us=%lld compute_calls=%u sync_calls=%u health_calls=%u\n",
-                            'A'+i,us[i][0],us[i][1],us[i][2],calls[i][0],calls[i][1],calls[i][2]);
+                        if(!calls[i][0] && !calls[i][1] && !calls[i][2] && !calls[i][3]) continue;
+                        std::fprintf(f,"A292_SUMMARY stage=%c compute_us=%lld sync_us=%lld health_us=%lld transfer_us=%lld compute_calls=%u sync_calls=%u health_calls=%u transfer_calls=%u\n",
+                            'A'+i,us[i][0],us[i][1],us[i][2],us[i][3],calls[i][0],calls[i][1],calls[i][2],calls[i][3]);
                     }
                     std::fclose(f);
                 }
@@ -704,7 +704,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-start).count();
         const int stage_index=timing_stage-'A';
-        const int kind_index=!std::strcmp(kind,"compute_call")?0:!std::strcmp(kind,"sync")?1:2;
+        const int kind_index=!std::strcmp(kind,"compute_call")?0:!std::strcmp(kind,"sync")?1:!std::strcmp(kind,"health")?2:3;
         if(stage_index>=0 && stage_index<7) {
             timing_summary.us[stage_index][kind_index]+=us;
             ++timing_summary.calls[stage_index][kind_index];
@@ -728,6 +728,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         const auto start=std::chrono::steady_clock::now();
         ggml_backend_synchronize(state.backend);
         timing_log("sync",index,start);
+    };
+    auto timed_get = [&](const ggml_tensor * tensor, void * data, size_t offset, size_t bytes) {
+        const auto start=std::chrono::steady_clock::now();
+        ggml_backend_tensor_get(tensor,data,offset,bytes);
+        timing_log("transfer",-1,start);
+    };
+    auto timed_set = [&](ggml_tensor * tensor, const void * data, size_t offset, size_t bytes) {
+        const auto start=std::chrono::steady_clock::now();
+        ggml_backend_tensor_set(tensor,data,offset,bytes);
+        timing_log("transfer",-1,start);
     };
     struct HealthProbeResources {
         ggml_context * hc = nullptr;
@@ -859,7 +869,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     if(cb>=0 && cb<16 && ids && ids->type==GGML_TYPE_I32 &&
                        ggml_nelements(ids)==n_frames && ggml_is_contiguous(ids)) {
                         std::vector<int32_t> actual(n_frames);
-                        ggml_backend_tensor_get(ids,actual.data(),0,actual.size()*sizeof(int32_t));
+                        timed_get(ids,actual.data(),0,actual.size()*sizeof(int32_t));
                         size_t bad=0;
                         for(int j=0;j<n_frames;++j) if(actual[j]!=codebook_input_bufs[cb][j]) ++bad;
                         if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
@@ -882,10 +892,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     for(auto id:expected) if(id<0 || id>=t->src[0]->ne[1]) {
                         error_msg="A2824 invalid codec index"; return false;
                     }
-                    ggml_backend_tensor_set(ids,expected.data(),0,expected.size()*sizeof(int32_t));
+                    timed_set(ids,expected.data(),0,expected.size()*sizeof(int32_t));
                     ggml_backend_synchronize(state.backend);
                     std::vector<int32_t> actual(n_frames);
-                    ggml_backend_tensor_get(ids,actual.data(),0,actual.size()*sizeof(int32_t));
+                    timed_get(ids,actual.data(),0,actual.size()*sizeof(int32_t));
                     size_t bad=0;
                     for(int j=0;j<n_frames;++j) if(actual[j]!=expected[j]) ++bad;
                     if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
@@ -1422,7 +1432,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 const size_t count = (size_t)ggml_nelements(output_b);
                                 std::vector<float> features(count);
                                 decoder_stage("A286_GRAPH_B_READBACK_BEGIN", n_frames);
-                                ggml_backend_tensor_get(output_b, features.data(), 0,
+                                timed_get(output_b, features.data(), 0,
                                     count * sizeof(float));
                                 // A2.28.19: independent scalar DEC0 oracle on the same live input.
                                 // Diagnostic only; never substitute CPU output for GPU audio.
@@ -1571,7 +1581,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                             out->ne[0] == (int64_t)n_frames * 32 && out->ne[1] == model.dec_blocks[0].conv_t_w->ne[1] &&
                             out->ne[2] == 1 && out->ne[3] == 1) {
                             std::vector<float> values((size_t)ggml_nelements(out));
-                            ggml_backend_tensor_get(out, values.data(), 0, values.size() * sizeof(float));
+                            timed_get(out, values.data(), 0, values.size() * sizeof(float));
                             double energy = 0;
                             c_ok = true;
                             for (float v : values) {
@@ -1639,7 +1649,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     const size_t count = ggml_nelements(out);
                                     for (size_t off = 0; d_ok && off < count; off += values.size()) {
                                         const size_t len = std::min(values.size(), count-off);
-                                        ggml_backend_tensor_get(out, values.data(), off*sizeof(float), len*sizeof(float));
+                                        timed_get(out, values.data(), off*sizeof(float), len*sizeof(float));
                                         for (size_t j=0; j<len; ++j) {
                                             if (!std::isfinite(values[j])) { d_ok=false; break; }
                                             energy += (double)values[j]*values[j];
@@ -1707,7 +1717,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         const size_t count = ggml_nelements(out);
                                         for (size_t off = 0; e_ok && off < count; off += values.size()) {
                                             const size_t len = std::min(values.size(), count-off);
-                                            ggml_backend_tensor_get(out, values.data(), off*sizeof(float), len*sizeof(float));
+                                            timed_get(out, values.data(), off*sizeof(float), len*sizeof(float));
                                             for (size_t j=0; j<len; ++j) {
                                                 if (!std::isfinite(values[j])) { e_ok=false; break; }
                                                 energy += (double)values[j]*values[j];
@@ -1775,7 +1785,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             const size_t count = ggml_nelements(out);
                                             for (size_t off = 0; f_ok && off < count; off += values.size()) {
                                                 const size_t len = std::min(values.size(), count-off);
-                                                ggml_backend_tensor_get(out, values.data(), off*sizeof(float), len*sizeof(float));
+                                                timed_get(out, values.data(), off*sizeof(float), len*sizeof(float));
                                                 for (size_t j=0; j<len; ++j) {
                                                     if (!std::isfinite(values[j])) { f_ok=false; break; }
                                                     energy += (double)values[j]*values[j];
@@ -1837,7 +1847,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                                 double energy = 0;
                                                 for (size_t off = 0; off < samples.size(); off += 65536) {
                                                     const size_t len = std::min<size_t>(65536, samples.size()-off);
-                                                    ggml_backend_tensor_get(out, samples.data()+off, off*sizeof(float), len*sizeof(float));
+                                                    timed_get(out, samples.data()+off, off*sizeof(float), len*sizeof(float));
                                                 }
                                                 // A2.28.19: capture sparse source samples before evaluating
                                                 // the independent final head reference. No CPU audio fallback.
