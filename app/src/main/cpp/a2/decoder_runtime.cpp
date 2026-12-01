@@ -620,6 +620,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             ggml_backend_sched_synchronize(state.sched);
             decoder_stage("A289_BASELINE", n_frames);
             if (!health_probe()) { error_msg = "A289 baseline failed"; return false; }
+            std::vector<float> vq_reference_input;
             int begin = 0;
             bool fine = false;
             compute_status = GGML_STATUS_SUCCESS;
@@ -691,6 +692,54 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fprintf(f,"A2820_VQ_ORACLE status=%s tested=%zu relative_rmse=%.9g\n",!valid||!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel);
                         std::fclose(f);
                     }
+                }
+                // Capture VQ before the scheduler can reuse its storage.
+                if (!std::strcmp(t->name,"vq_output") && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
+                    vq_reference_input.resize((size_t)ggml_nelements(t));
+                    ggml_backend_tensor_get(t,vq_reference_input.data(),0,vq_reference_input.size()*sizeof(float));
+                }
+                if (!std::strcmp(t->name,"pre_conv_output")) {
+                    auto * w=model.pre_conv_w; auto * bias=model.pre_conv_b;
+                    const size_t nt=n_frames, co=t->ne[1];
+                    bool valid=w && nt && co && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t) &&
+                        t->ne[0]==(int64_t)nt && ggml_is_contiguous(w) && w->ne[0]==3 &&
+                        w->ne[1]>0 && w->ne[2]==(int64_t)co &&
+                        vq_reference_input.size()==nt*(size_t)w->ne[1] &&
+                        (w->type==GGML_TYPE_F16 || w->type==GGML_TYPE_F32) &&
+                        (!bias || (bias->type==GGML_TYPE_F32 && ggml_is_contiguous(bias) && ggml_nelements(bias)==(int64_t)co));
+                    double e2=0,r2=0; size_t tested=0;
+                    if(valid) {
+                        const size_t ci=w->ne[1], nk=3*ci;
+                        std::vector<float> weights(nk), biases(co,0);
+                        std::vector<ggml_fp16_t> half(nk);
+                        if(bias) ggml_backend_tensor_get(bias,biases.data(),0,co*sizeof(float));
+                        for(size_t oc=0;oc<co;oc+=std::max<size_t>(1,co/16)) {
+                            if(w->type==GGML_TYPE_F16) {
+                                ggml_backend_tensor_get(w,half.data(),oc*w->nb[2],nk*sizeof(ggml_fp16_t));
+                                for(size_t k=0;k<nk;++k) weights[k]=ggml_fp16_to_fp32(half[k]);
+                            } else {
+                                ggml_backend_tensor_get(w,weights.data(),oc*w->nb[2],nk*sizeof(float));
+                                for(float &v:weights) v=ggml_fp16_to_fp32(ggml_fp32_to_fp16(v));
+                            }
+                            for(size_t p=0;p<nt;p+=std::max<size_t>(1,nt/16)) {
+                                double ref=biases[oc];
+                                for(size_t ic=0;ic<ci;++ic) for(size_t k=0;k<3;++k) {
+                                    if(p+k<2) continue;
+                                    float x=vq_reference_input[ic*nt+p+k-2];
+                                    ref+=(double)ggml_fp16_to_fp32(ggml_fp32_to_fp16(x))*weights[ic*3+k];
+                                }
+                                float actual=0;
+                                ggml_backend_tensor_get(t,&actual,oc*t->nb[1]+p*sizeof(float),sizeof(float));
+                                double d=actual-ref;e2+=d*d;r2+=ref*ref;++tested;
+                            }
+                        }
+                    }
+                    double rel=std::sqrt(e2/std::max(r2,1e-20));
+                    if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2820_PRECONV_ORACLE status=%s tested=%zu relative_rmse=%.9g\n",!valid||!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel);
+                        std::fclose(f);
+                    }
+                    vq_reference_input.clear();
                 }
                 // A2.28.19: inspect live boundary values before the next slice.
                 if (boundary && t->buffer && ggml_is_contiguous(t) && t->type == GGML_TYPE_F32) {
