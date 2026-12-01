@@ -13,6 +13,11 @@
 
 namespace qwen3_tts {
 
+// Android-local extension; upstream GGUF loader API remains unchanged.
+bool load_tensor_data_with_backend(const std::string &, struct gguf_context *,
+    struct ggml_context *, const std::map<std::string, struct ggml_tensor *> &,
+    ggml_backend_buffer_t &, std::string &, enum ggml_backend_dev_type, ggml_backend_t);
+
 namespace {
 
 ggml_backend_t init_dedicated_decoder_backend(std::string & error_msg) {
@@ -394,11 +399,33 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     decoder_internal::ops::prepare_transconv_tensors(*this);
 
     load_checkpoint("metadata");
-    if (!load_tensor_data_from_file(model_path, gguf_ctx, model.ctx,
-                                    model.tensors, model.buffer, error_msg,
-                                    get_preferred_backend_type())) {
-        return false;
-    }
+    const char * staged = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+    const bool require_gpu = staged && std::strcmp(staged, "1") == 0;
+    auto initialize_backend = [&]() -> bool {
+        if (require_gpu) shared_backend = false;
+        state.backend_shared = shared_backend;
+        state.backend = shared_backend
+            ? init_preferred_backend("AudioTokenizerDecoder", &error_msg)
+            : init_dedicated_decoder_backend(error_msg);
+        if (!state.backend) return false;
+        auto device = ggml_backend_get_device(state.backend);
+        if (require_gpu && (!device ||
+            (ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_GPU &&
+             ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_IGPU))) {
+            error_msg = "A2.30.3 staged decoder requires GPU backend";
+            return false;
+        }
+        return true;
+    };
+    if (require_gpu && !initialize_backend()) { unload_model(); return false; }
+    if (require_gpu) load_checkpoint("gpu_init_before_upload");
+    const bool loaded = require_gpu
+        ? load_tensor_data_with_backend(model_path,gguf_ctx,model.ctx,model.tensors,
+            model.buffer,error_msg,get_preferred_backend_type(),state.backend)
+        : load_tensor_data_from_file(model_path,gguf_ctx,model.ctx,model.tensors,
+            model.buffer,error_msg,get_preferred_backend_type());
+    if (!loaded) { unload_model(); return false; }
+
 
     load_checkpoint("weight_load");
     if (!decoder_internal::ops::upload_snake_tensors(*this)) {
@@ -417,25 +444,8 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
 
     decoder_internal::ops::normalize_codebooks(*this);
     load_checkpoint("codebook_normalize");
-    const char * staged = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
-    const bool require_gpu = staged && std::strcmp(staged, "1") == 0;
-    if (require_gpu) shared_backend = false;
-    state.backend_shared = shared_backend;
-    state.backend = shared_backend
-        ? init_preferred_backend("AudioTokenizerDecoder", &error_msg)
-        : init_dedicated_decoder_backend(error_msg);
-    if (!state.backend) {
-        return false;
-    }
-
+    if (!require_gpu && !initialize_backend()) { unload_model(); return false; }
     ggml_backend_dev_t device = ggml_backend_get_device(state.backend);
-    if (require_gpu && (!device ||
-        (ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_GPU &&
-         ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_IGPU))) {
-        unload_model();
-        error_msg = "A2.29.3 staged GPU decoder requires a GPU backend";
-        return false;
-    }
     const char * device_name = device ? ggml_backend_dev_name(device) : "Unknown";
     fprintf(stderr, "  AudioTokenizerDecoder backend: %s\n", device_name);
 
