@@ -910,6 +910,48 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 } else {
                     decoder_stage("A274_GRAPH_B_INPUT_INVALID", n_frames);
                 }
+                // A2.28.14: construct C while B's output allocation remains live.
+                if (graph_b_ok) {
+                    struct Dec1Mode {
+                        std::string old;
+                        bool had = false;
+                        Dec1Mode() {
+                            if (const char * p = std::getenv("VOICESTUDIO_DECODER_DEC1_ONLY")) { old = p; had = true; }
+                            setenv("VOICESTUDIO_DECODER_DEC1_ONLY", "1", 1);
+                        }
+                        ~Dec1Mode() {
+                            if (had) setenv("VOICESTUDIO_DECODER_DEC1_ONLY", old.c_str(), 1);
+                            else unsetenv("VOICESTUDIO_DECODER_DEC1_ONLY");
+                        }
+                    } mode;
+                    ggml_context * cc = nullptr;
+                    auto * gc = decoder_internal::ops::build_graph_impl(*this, n_frames, &cc);
+                    auto * sc = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
+                    bool bound = false;
+                    if (gc && cc && sc && output_b) {
+                        auto * in = ggml_graph_get_tensor(gc, "a2814_dec1_input");
+                        auto * out = ggml_graph_get_tensor(gc, "a2814_dec1_output");
+                        if (in && out && in->type == output_b->type &&
+                            ggml_are_same_shape(in, output_b) && ggml_is_contiguous(output_b)) {
+                            in->buffer = output_b->buffer;
+                            in->data = output_b->data;
+                            ggml_backend_sched_set_tensor_backend(sc, in, state.backend);
+                            ggml_backend_sched_set_tensor_backend(sc, out, state.backend);
+                            bound = ggml_backend_sched_alloc_graph(sc, gc) &&
+                                in->buffer == output_b->buffer && in->data == output_b->data;
+                            if (bound) {
+                                for (int i = 0; i < ggml_graph_n_nodes(gc); ++i) {
+                                    if (ggml_backend_sched_get_tensor_backend(sc, ggml_graph_node(gc, i)) != state.backend) {
+                                        bound = false; break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    decoder_stage(bound ? "A2814_C_GPU_BINDING_OK" : "A2814_C_GPU_BINDING_FAILED", n_frames);
+                    if (sc) ggml_backend_sched_free(sc);
+                    if (cc) ggml_free(cc);
+                }
                 ggml_backend_sched_reset(graph_b_sched);
                 ggml_backend_sched_free(graph_b_sched);
                 ggml_free(graph_b_ctx);
