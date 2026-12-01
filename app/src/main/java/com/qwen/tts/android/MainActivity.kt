@@ -1654,6 +1654,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val decoderPolicy = mapOf(
                                     "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
                                     "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
+                                    "VOICESTUDIO_DECODER_F_SPLIT" to "1",
+                                    "VOICESTUDIO_DECODER_F_TIME_TILED" to "1",
                                     "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
                                     "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
                                     "VOICESTUDIO_DECODER_PROFILE" to "1",
