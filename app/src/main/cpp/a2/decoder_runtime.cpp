@@ -682,7 +682,31 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             std::fclose(f);
         }
     };
-    auto health_probe = [&]() -> bool {
+    // Wall-clock measurements, not Vulkan hardware timestamps.
+    char timing_stage = 'A';
+    auto timing_log = [&](const char * kind, int index, std::chrono::steady_clock::time_point start) {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        if (const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f=std::fopen(path,"a")) {
+                std::fprintf(f,"A292_TIMING stage=%c kind=%s index=%d us=%lld\n",timing_stage,kind,index,(long long)us);
+                std::fclose(f);
+            }
+        }
+    };
+    auto timed_compute = [&](ggml_cgraph * graph, char stage, int index) {
+        timing_stage=stage;
+        const auto start=std::chrono::steady_clock::now();
+        auto status=ggml_backend_graph_compute(state.backend,graph);
+        timing_log("compute_call",index,start);
+        return status;
+    };
+    auto timed_sync = [&](int index) {
+        const auto start=std::chrono::steady_clock::now();
+        ggml_backend_synchronize(state.backend);
+        timing_log("sync",index,start);
+    };
+    auto health_probe_impl = [&]() -> bool {
             decoder_stage("A288_HEALTH_ALLOC_BEGIN", n_frames);
             ggml_init_params hp = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
             auto * hc = ggml_init(hp);
@@ -718,6 +742,12 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             ggml_free(hc);
             return healthy;
 
+    };
+    auto health_probe = [&]() -> bool {
+        const auto start=std::chrono::steady_clock::now();
+        const bool ok=health_probe_impl();
+        timing_log("health",-1,start);
+        return ok;
     };
     ggml_status compute_status;
     try {
@@ -843,9 +873,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                 }
                 auto view = ggml_graph_view(gf, begin, i + 1);
-                compute_status = ggml_backend_graph_compute(state.backend, &view);
+                compute_status = timed_compute(&view, 'A', i);
                 if (compute_status != GGML_STATUS_SUCCESS) break;
-                ggml_backend_synchronize(state.backend);
+                timed_sync(i);
                 decoder_stage("A289_SLICE_COMPUTE_END", i);
                 if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
                 decoder_stage("A289_SLICE_HEALTH_OK", i);
@@ -1325,9 +1355,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 }
                             }
                             auto view = ggml_graph_view(graph_b, i, i + 1);
-                            status = ggml_backend_graph_compute(state.backend, &view);
+                            status = timed_compute(&view, 'B', i);
                             if (status != GGML_STATUS_SUCCESS) break;
-                            ggml_backend_synchronize(state.backend);
+                            timed_sync(i);
                             decoder_stage("A2811_B_NODE_COMPUTE_END", i);
                             if (!health_probe()) {
                                 status = GGML_STATUS_FAILED;
@@ -1484,10 +1514,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 }
                             }
                             auto view = ggml_graph_view(gc, i, i + 1);
-                            if (ggml_backend_graph_compute(state.backend, &view) != GGML_STATUS_SUCCESS) {
+                            if (timed_compute(&view, 'C', i) != GGML_STATUS_SUCCESS) {
                                 bound = false; break;
                             }
-                            ggml_backend_synchronize(state.backend);
+                            timed_sync(i);
                             if (!health_probe()) {
                                 bound = false; break;
                             }
@@ -1552,8 +1582,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         }
                                     }
                                     auto view = ggml_graph_view(gd, i, i+1);
-                                    d_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
-                                    if (d_ok) { ggml_backend_synchronize(state.backend); d_ok = health_probe(); }
+                                    d_ok = timed_compute(&view, 'D', i) == GGML_STATUS_SUCCESS;
+                                    if (d_ok) { timed_sync(i); d_ok = health_probe(); }
                                     if (d_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
                             if (d_ok) col2im_oracle(node,"D",i);
                 if (d_ok) concat_oracle(node,"D",i);
@@ -1620,8 +1650,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                             }
                                         }
                                         auto view = ggml_graph_view(ge, i, i+1);
-                                        e_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
-                                        if (e_ok) { ggml_backend_synchronize(state.backend); e_ok = health_probe(); }
+                                        e_ok = timed_compute(&view, 'E', i) == GGML_STATUS_SUCCESS;
+                                        if (e_ok) { timed_sync(i); e_ok = health_probe(); }
                                         if (e_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
                             if (e_ok) col2im_oracle(node,"E",i);
                 if (e_ok) concat_oracle(node,"E",i);
@@ -1688,8 +1718,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                                 }
                                             }
                                             auto view = ggml_graph_view(gf4, i, i+1);
-                                            f_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
-                                            if (f_ok) { ggml_backend_synchronize(state.backend); f_ok = health_probe(); }
+                                            f_ok = timed_compute(&view, 'F', i) == GGML_STATUS_SUCCESS;
+                                            if (f_ok) { timed_sync(i); f_ok = health_probe(); }
                                             if (f_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"F",i);
                             if (f_ok) col2im_oracle(node,"F",i);
                 if (f_ok) concat_oracle(node,"F",i);
@@ -1756,8 +1786,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                                     }
                                                 }
                                                 auto view = ggml_graph_view(graph, i, i+1);
-                                                ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
-                                                if (ok) { ggml_backend_synchronize(state.backend); ok = health_probe(); }
+                                                ok = timed_compute(&view, 'G', i) == GGML_STATUS_SUCCESS;
+                                                if (ok) { timed_sync(i); ok = health_probe(); }
                                                 if (ok) decoder_stage("A2818_G_NODE_HEALTH_OK", i);
                                             }
                                             ok = ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
