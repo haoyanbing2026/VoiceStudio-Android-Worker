@@ -712,7 +712,40 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         if (status == GGML_STATUS_SUCCESS) {
                             ggml_backend_sched_synchronize(state.sched);
                             decoder_stage("A274_GRAPH_B_COMPUTE_COMPLETE", n_frames);
-                            graph_b_ok = true;
+                            // The graph's 'audio' name is only a diagnostic
+                            // readback node; these values are DEC0 features.
+                            const bool shape_ok = output_b->type == GGML_TYPE_F32 &&
+                                ggml_is_contiguous(output_b) && output_b->buffer &&
+                                output_b->ne[0] == (int64_t)n_frames * 4 &&
+                                output_b->ne[1] == cfg.decoder_dim &&
+                                output_b->ne[2] == 1 && output_b->ne[3] == 1;
+                            if (shape_ok) {
+                                const size_t count = (size_t)ggml_nelements(output_b);
+                                std::vector<float> features(count);
+                                ggml_backend_tensor_get(output_b, features.data(), 0,
+                                    count * sizeof(float));
+                                size_t nonfinite = 0;
+                                double energy = 0.0;
+                                float peak = 0.0f;
+                                for (float v : features) {
+                                    if (!std::isfinite(v)) { ++nonfinite; continue; }
+                                    energy += (double)v * (double)v;
+                                    peak = std::max(peak, std::abs(v));
+                                }
+                                graph_b_ok = nonfinite == 0 && energy > 0.0 &&
+                                    std::isfinite(energy);
+                                if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                    if (FILE * f = std::fopen(path, "a")) {
+                                        std::fprintf(f,
+                                            "A275_GRAPH_B_FEATURE_GATE status=%s elements=%zu nonfinite=%zu peak=%.9g energy=%.9g\\n",
+                                            graph_b_ok ? "PASS" : "FAIL", count,
+                                            nonfinite, peak, energy);
+                                        std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                    }
+                                }
+                            } else {
+                                decoder_stage("A275_GRAPH_B_FEATURE_LAYOUT_INVALID", n_frames);
+                            }
                         } else {
                             decoder_stage("A274_GRAPH_B_COMPUTE_FAILED", static_cast<int>(status));
                         }
