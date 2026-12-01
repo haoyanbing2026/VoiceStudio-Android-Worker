@@ -787,6 +787,31 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         }
                     }
                 }
+                if(vq_lookup_probe) {
+                    int cb=-1, rest=-1;
+                    if(!std::strcmp(t->name,"first_emb_raw")) cb=0;
+                    else if(std::sscanf(t->name,"vq_rest_%d_lookup",&rest)==1) cb=rest+1;
+                    auto * ids=t->src[1];
+                    if(cb<0 || cb>=16 || !ids || ids->type!=GGML_TYPE_I32 ||
+                       ggml_nelements(ids)!=n_frames || !ggml_is_contiguous(ids) || !ids->buffer) {
+                        error_msg="A2824 invalid VQ input binding"; return false;
+                    }
+                    const auto & expected=codebook_input_bufs[cb];
+                    for(auto id:expected) if(id<0 || id>=t->src[0]->ne[1]) {
+                        error_msg="A2824 invalid codec index"; return false;
+                    }
+                    ggml_backend_tensor_set(ids,expected.data(),0,expected.size()*sizeof(int32_t));
+                    ggml_backend_synchronize(state.backend);
+                    std::vector<int32_t> actual(n_frames);
+                    ggml_backend_tensor_get(ids,actual.data(),0,actual.size()*sizeof(int32_t));
+                    size_t bad=0;
+                    for(int j=0;j<n_frames;++j) if(actual[j]!=expected[j]) ++bad;
+                    if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2824_VQ_REBIND cb=%d same_tensor=%d status=%s mismatches=%zu first_actual=%d first_expected=%d\n",cb,ids==state.decode_code_tensors[cb],bad?"FAIL":"PASS",bad,actual[0],expected[0]);
+                        std::fclose(f);
+                    }
+                    if(bad) {error_msg="A2824 VQ input upload verification failed";return false;}
+                }
                 if(vq_lookup_probe) decoder_stage("A2823_NATIVE_COMMIT_" VS_BUILD_COMMIT, i);
                 if(vq_lookup_probe) decoder_stage("A2823_NATIVE_VQ_IDS_PATH", i);
                 if(vq_add_probe) decoder_stage("A2823_NATIVE_VQ_ADD_SNAPSHOT_PATH", i);
