@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include "audio_tokenizer_decoder.h"
 #include "decoder/decoder_state_internal.h"
 #include "gguf_loader.h"
@@ -126,7 +127,22 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     auto & state = impl_->state;
     auto & error_msg = impl_->error_msg;
 
+    const auto load_start = std::chrono::steady_clock::now();
+    auto last_stage = load_start;
+    auto load_checkpoint = [&](const char * stage) {
+        const auto now = std::chrono::steady_clock::now();
+        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A2303_LOAD stage=%s elapsed_us=%lld total_us=%lld\n", stage,
+                    (long long)std::chrono::duration_cast<std::chrono::microseconds>(now-last_stage).count(),
+                    (long long)std::chrono::duration_cast<std::chrono::microseconds>(now-load_start).count());
+                std::fclose(f);
+            }
+        }
+        last_stage = now;
+    };
     unload_model();
+    load_checkpoint("unload");
 
     GGUFLoader loader;
     if (!loader.open(model_path)) {
@@ -134,6 +150,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
         return false;
     }
 
+    load_checkpoint("gguf_open");
     model.config.sample_rate = loader.get_u32(
         "qwen3-tts-tokenizer.sample_rate",
         loader.get_u32("qwen3-tts-tokenizer.output_sample_rate",
@@ -376,12 +393,14 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     decoder_internal::ops::prepare_snake_tensors(*this);
     decoder_internal::ops::prepare_transconv_tensors(*this);
 
+    load_checkpoint("metadata");
     if (!load_tensor_data_from_file(model_path, gguf_ctx, model.ctx,
                                     model.tensors, model.buffer, error_msg,
                                     get_preferred_backend_type())) {
         return false;
     }
 
+    load_checkpoint("weight_load");
     if (!decoder_internal::ops::upload_snake_tensors(*this)) {
         return false;
     }
@@ -389,6 +408,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
         return false;
     }
 
+    load_checkpoint("derived_weights");
     for (int i = 0; i < 4; ++i) {
         model.dec_blocks[i].res[0].dilation = 1;
         model.dec_blocks[i].res[1].dilation = 3;
@@ -396,6 +416,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     }
 
     decoder_internal::ops::normalize_codebooks(*this);
+    load_checkpoint("codebook_normalize");
     const char * staged = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
     const bool require_gpu = staged && std::strcmp(staged, "1") == 0;
     if (require_gpu) shared_backend = false;
@@ -451,6 +472,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
         }
     }
 
+    load_checkpoint("backend_init");
     std::vector<ggml_backend_t> backends;
     backends.push_back(state.backend);
     if (state.backend_cpu) {
@@ -463,6 +485,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     }
 
     state.compute_meta.resize(ggml_tensor_overhead() * QWEN3_TTS_DEC_MAX_NODES + ggml_graph_overhead());
+    load_checkpoint("scheduler_ready");
 
     return true;
 }
