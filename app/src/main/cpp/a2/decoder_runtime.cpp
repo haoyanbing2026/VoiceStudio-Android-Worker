@@ -1925,7 +1925,59 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         return health_probe();
                                     };
                                     bool ok = false;
-                                    if (graph && gr.ctx && gr.sched && source) {
+                                    // Opt-in until tiled output has passed independent numerical validation.
+                                    const char * tiled = std::getenv("VOICESTUDIO_DECODER_FINAL_TILED");
+                                    if (tiled && std::strcmp(tiled, "1") == 0 && source &&
+                                        source->type == GGML_TYPE_F32 && ggml_is_contiguous(source) &&
+                                        source->ne[0] == (int64_t)n_frames * 1920) {
+                                        gr.release();
+                                        const size_t total = (size_t)source->ne[0];
+                                        constexpr size_t block = 32768;
+                                        samples.resize(total);
+                                        ok = true;
+                                        struct TileEnv {
+                                            std::string old;
+                                            bool had = false;
+                                            TileEnv() { if (const char * p = std::getenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES")) { old=p; had=true; } }
+                                            ~TileEnv() { if(had) setenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES",old.c_str(),1); else unsetenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES"); }
+                                        } tile_env;
+                                        for (size_t pos=0; ok && pos<total; pos+=block) {
+                                            const size_t len=std::min(block,total-pos);
+                                            const size_t halo=std::min<size_t>(6,pos);
+                                            const size_t count=len+halo;
+                                            const std::string size=std::to_string(count);
+                                            if(setenv("VOICESTUDIO_DECODER_FINAL_TILE_SAMPLES",size.c_str(),1)!=0){ok=false;break;}
+                                            CResources tr{nullptr,nullptr};
+                                            auto * tg=decoder_internal::ops::build_graph_impl(*this,n_frames,&tr.ctx);
+                                            tr.sched=ggml_backend_sched_new(backends,nullptr,2,4096,false,true);
+                                            if(!tg||!tr.ctx||!tr.sched){ok=false;break;}
+                                            auto * ti=ggml_graph_get_tensor(tg,"a2818_final_input");
+                                            auto * to=ggml_graph_get_tensor(tg,"a2818_final_audio");
+                                            if(!ti||!to){ok=false;break;}
+                                            ggml_backend_sched_set_tensor_backend(tr.sched,ti,state.backend);
+                                            ggml_backend_sched_set_tensor_backend(tr.sched,to,state.backend);
+                                            ok=ggml_backend_sched_alloc_graph(tr.sched,tg);
+                                            for(int i=0;ok&&i<ggml_graph_n_nodes(tg);++i)
+                                                ok=ggml_backend_sched_get_tensor_backend(tr.sched,ggml_graph_node(tg,i))==state.backend;
+                                            if(ok) ok=upload_final_tile(ti,pos-halo,count);
+                                            for(int i=0;ok&&i<ggml_graph_n_nodes(tg);++i){
+                                                auto view=ggml_graph_view(tg,i,i+1);
+                                                ok=timed_compute(&view,'G',i)==GGML_STATUS_SUCCESS;
+                                                if(ok){timed_sync(i);ok=health_probe();}
+                                            }
+                                            ok=ok&&to->type==GGML_TYPE_F32&&ggml_is_contiguous(to)&&ggml_nelements(to)==(int64_t)count;
+                                            if(ok){
+                                                timed_get(to,samples.data()+pos,halo*sizeof(float),len*sizeof(float));
+                                                decoder_stage("A2301_G_TILE_COMPLETE",(int)pos);
+                                            }
+                                        }
+                                        double energy=0;
+                                        if(ok) for(float v:samples){if(!std::isfinite(v)||std::abs(v)>1.00001f){ok=false;break;}energy+=(double)v*v;}
+                                        ok=ok&&std::isfinite(energy)&&energy>0;
+                                        // Keep the experimental path fail-closed until the shared scalar oracle is connected.
+                                        decoder_stage(ok?"A2301_G_TILE_NUMERIC_GATE_PENDING":"A2301_G_TILE_FAILED",n_frames);
+                                        ok=false;
+                                    } else if (graph && gr.ctx && gr.sched && source) {
                                         auto * in = ggml_graph_get_tensor(graph, "a2818_final_input");
                                         auto * out = ggml_graph_get_tensor(graph, "a2818_final_audio");
                                         if (in && out && in->type == source->type && ggml_are_same_shape(in, source) && ggml_is_contiguous(source)) {
