@@ -1213,6 +1213,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val models = org.json.JSONArray()
                     variant.files.forEach { models.put(auditGguf(File(modelDir, it.name))) }
                     val report = org.json.JSONObject().put("schema", "voicestudio-model-audit-v2").put("models", models)
+                    report.put("apk_build_commit", BuildConfig.VS_BUILD_COMMIT)
+                    report.put("apk_version_name", BuildConfig.VERSION_NAME)
                     report.put("last_icl_attempt", readIclAudit() ?: org.json.JSONObject.NULL)
                     val testId = decoderTestPrefs.getString("id", "") ?: ""
                     if (testId.isNotBlank()) {
@@ -2864,6 +2866,7 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                     Text("Force stop app in Android Settings, then reopen / 请在系统设置中强行停止应用后重新打开", color = MaterialTheme.colorScheme.primary)
             }
         }
+        Text("Build: ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = viewModel::benchmarkDecoderGraphHandoff,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU Graph A to B") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderConcatPrefix,
