@@ -703,8 +703,35 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         latent->buffer &&
                         ggml_backend_sched_get_tensor_backend(state.sched, latent) == state.backend &&
                         ggml_nbytes(latent) == ggml_nbytes(snapshot)) {
-                        decoder_stage("A274_GRAPH_B_GPU_INPUT", static_cast<int>(ggml_nbytes(latent)));
-                        ggml_backend_tensor_copy(snapshot, latent);
+                        // Verify all materialized DEC0 operators are placed on
+                        // the primary GPU; the final readback DUP may be CPU.
+                        int gpu_compute = 0;
+                        int cpu_compute = 0;
+                        int other_compute = 0;
+                        for (int i = 0; i < ggml_graph_n_nodes(graph_b); ++i) {
+                            auto * node = ggml_graph_node(graph_b, i);
+                            if (node == output_b || node->op == GGML_OP_NONE ||
+                                node->op == GGML_OP_RESHAPE || node->op == GGML_OP_VIEW ||
+                                node->op == GGML_OP_PERMUTE || node->op == GGML_OP_TRANSPOSE)
+                                continue;
+                            auto * assigned = ggml_backend_sched_get_tensor_backend(state.sched, node);
+                            if (assigned == state.backend) ++gpu_compute;
+                            else if (assigned == state.backend_cpu) ++cpu_compute;
+                            else ++other_compute;
+                        }
+                        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                            if (FILE * f = std::fopen(path, "a")) {
+                                std::fprintf(f,
+                                    "A275_GRAPH_B_PLACEMENT gpu_compute=%d cpu_compute=%d other_compute=%d\\n",
+                                    gpu_compute, cpu_compute, other_compute);
+                                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                            }
+                        }
+                        if (gpu_compute == 0 || cpu_compute != 0 || other_compute != 0) {
+                            decoder_stage("A275_GRAPH_B_GPU_PLACEMENT_FAILED", n_frames);
+                        } else {
+                            decoder_stage("A274_GRAPH_B_GPU_INPUT", static_cast<int>(ggml_nbytes(latent)));
+                            ggml_backend_tensor_copy(snapshot, latent);
                         ggml_backend_synchronize(state.backend);
                         decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
                         const ggml_status status =
@@ -748,6 +775,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             }
                         } else {
                             decoder_stage("A274_GRAPH_B_COMPUTE_FAILED", static_cast<int>(status));
+                        }
                         }
                     } else {
                         decoder_stage("A274_GRAPH_B_ALLOC_OR_PLACEMENT_FAILED", n_frames);
