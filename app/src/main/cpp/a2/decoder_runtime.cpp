@@ -838,8 +838,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
                 decoder_stage("A289_SLICE_HEALTH_OK", i);
                 // A2.28.20: independent VQ reference using uploaded code indices.
-                if ((!std::strcmp(t->name,"latent_2d") || !std::strcmp(t->name,"vq_output")) &&
-                    t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
+                if (!std::strcmp(t->name,"latent_2d") || !std::strcmp(t->name,"vq_output")) {
+                    if(t->type!=GGML_TYPE_F32 || !ggml_is_contiguous(t)) {
+                        error_msg="A2824 unsupported VQ output layout"; return false;
+                    }
                     const bool channel_first=!std::strcmp(t->name,"latent_2d");
                     const size_t dim=model.vq_first_codebook->ne[0], hidden=channel_first?t->ne[0]:t->ne[1];
                     std::vector<float> first(dim), rest(dim), row(dim), w0(dim), w1(dim);
@@ -871,6 +873,12 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fprintf(f,"A2821_VQ_ORACLE name=%s status=%s tested=%zu relative_rmse=%.9g\n",t->name,!valid||!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel);
                         std::fclose(f);
                     }
+                    if(!valid || !tested || !std::isfinite(rel) || rel>0.02) {
+                        decoder_stage("A2824_VQ_NUMERIC_GATE_FAIL", i);
+                        error_msg="A2824 VQ numerical reference mismatch or unavailable";
+                        return false;
+                    }
+                    decoder_stage("A2824_VQ_NUMERIC_GATE_PASS", i);
                 }
                 // Capture VQ before the scheduler can reuse its storage.
                 if (!std::strcmp(t->name,"vq_output") && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
