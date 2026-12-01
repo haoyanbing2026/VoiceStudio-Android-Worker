@@ -612,14 +612,53 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             audio_tensor->ne[0] == (int64_t)n_frames * 4 &&
             audio_tensor->ne[1] == cfg.latent_dim &&
             audio_tensor->ne[2] == 1 && audio_tensor->ne[3] == 1;
-        if (valid) {
-            ggml_backend_sched_synchronize(state.sched);
-            decoder_stage("A273_GRAPH_A_OUTPUT_BYTES", static_cast<int>(ggml_nbytes(audio_tensor)));
+        bool snapshot_ok = false;
+        ggml_context * snapshot_ctx = nullptr;
+        ggml_backend_buffer_t snapshot_buffer = nullptr;
+        ggml_tensor * snapshot = nullptr;
+        if (valid && state.backend &&
+            ggml_backend_get_device(state.backend) &&
+            ggml_backend_dev_type(ggml_backend_get_device(state.backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            auto * source = ggml_graph_get_tensor(gf, "upsample_output");
+            auto * source_backend = source ?
+                ggml_backend_sched_get_tensor_backend(state.sched, source) : nullptr;
+            if (source && source->buffer && source_backend == state.backend &&
+                source->type == GGML_TYPE_F32 && ggml_is_contiguous(source) &&
+                ggml_nbytes(source) == ggml_nbytes(audio_tensor)) {
+                ggml_backend_sched_synchronize(state.sched);
+                ggml_init_params params = { ggml_tensor_overhead() * 2, nullptr, true };
+                snapshot_ctx = ggml_init(params);
+                if (snapshot_ctx) {
+                    snapshot = ggml_new_tensor_4d(snapshot_ctx, source->type,
+                        source->ne[0], source->ne[1], source->ne[2], source->ne[3]);
+                    auto * buft = ggml_backend_get_default_buffer_type(state.backend);
+                    snapshot_buffer = ggml_backend_alloc_ctx_tensors_from_buft(snapshot_ctx, buft);
+                    if (snapshot_buffer && snapshot->buffer == snapshot_buffer &&
+                        ggml_nbytes(snapshot) == ggml_nbytes(source)) {
+                        ggml_backend_tensor_copy(source, snapshot);
+                        ggml_backend_synchronize(state.backend);
+                        decoder_stage("A273_SNAPSHOT_GPU_BYTES", static_cast<int>(ggml_nbytes(snapshot)));
+                        snapshot_ok = true;
+                    }
+                }
+            }
         }
         ggml_backend_sched_reset(state.sched);
+        if (snapshot_ok) {
+            // Scheduler-owned source is no longer needed; the destination has
+            // a separate context and GPU allocation. Do not return as audio.
+            std::vector<float> probe(16);
+            ggml_backend_tensor_get(snapshot, probe.data(), 0, probe.size() * sizeof(float));
+            snapshot_ok = std::all_of(probe.begin(), probe.end(),
+                [](float x) { return std::isfinite(x); });
+            decoder_stage(snapshot_ok ? "A273_SNAPSHOT_SURVIVED_RESET" :
+                "A273_SNAPSHOT_INVALID", n_frames);
+        }
+        if (snapshot_buffer) ggml_backend_buffer_free(snapshot_buffer);
+        if (snapshot_ctx) ggml_free(snapshot_ctx);
         decoder_internal::ops::release_cached_decode_graph(*this);
-        decoder_stage(valid ? "A273_GRAPH_A_COMPLETE" : "A273_GRAPH_A_INVALID", n_frames);
-        error_msg = valid ? "Upsample graph diagnostic complete; no audio generated" :
+        decoder_stage(valid && snapshot_ok ? "A273_GRAPH_A_COMPLETE" : "A273_GRAPH_A_INVALID", n_frames);
+        error_msg = valid && snapshot_ok ? "Upsample graph diagnostic complete; GPU snapshot survived reset; no audio generated" :
                             "Upsample graph output layout invalid";
         return false;
     }
