@@ -787,6 +787,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         }
                     }
                 }
+                if(vq_lookup_probe) decoder_stage("A2823_NATIVE_COMMIT_" VS_BUILD_COMMIT, i);
                 if(vq_lookup_probe) decoder_stage("A2823_NATIVE_VQ_IDS_PATH", i);
                 if(vq_add_probe) decoder_stage("A2823_NATIVE_VQ_ADD_SNAPSHOT_PATH", i);
                 std::vector<float> vq_add_expected;
