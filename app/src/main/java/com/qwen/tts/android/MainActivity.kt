@@ -710,6 +710,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
     fun benchmarkDecoderSkipCopy() = runCodecRecovery(true, false, true, false, "", true)
     fun benchmarkDecoderMarkWeights() = runCodecRecovery(true, false, true, markWeights = true)
+    fun benchmarkDecoderConcatPrefix() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true, prefixOnly = true, concatPad = true)
     fun benchmarkDecoderPrefix() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true, prefixOnly = true)
     fun benchmarkDecoderChunkedDec0() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true)
     fun benchmarkDecoderGpuStaged() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true)
@@ -734,13 +735,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
-                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false, chunkDec0: Boolean = false, prefixOnly: Boolean = false) {
+                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false, chunkDec0: Boolean = false, prefixOnly: Boolean = false, concatPad: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         if (nativeDeviceLost) {
             _uiState.update { it.copy(status = "Vulkan device lost; force stop and restart app", error = "Restart required before another decoder test") }
             return
         }
-        val testName = if (prefixOnly) "GPU DEC0 prefix diagnostic" else if (chunkDec0) "GPU chunked DEC0" else if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
+        val testName = if (concatPad) "GPU DEC0 CONCAT diagnostic" else if (prefixOnly) "GPU DEC0 prefix diagnostic" else if (chunkDec0) "GPU chunked DEC0" else if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
         _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "", decoderTestMetrics = "") }
         val testId = java.util.UUID.randomUUID().toString()
         val testDir = File(getApplication<Application>().filesDir, "decoder-tests")
@@ -810,6 +811,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_CPU_OP", cpuOp, true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY", if (skipCopy) "1" else "0", true)
+                        android.system.Os.setenv("VOICESTUDIO_DEC0_CONCAT_PAD", if (concatPad) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PREFIX_ONLY", if (prefixOnly) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DEC0_CHUNK", if (chunkDec0) "128" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_MARK_WEIGHTS", if (markWeights) "1" else "0", true)
@@ -839,7 +841,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val completed = lines.any { it.contains("A254_PREFIX_COMPUTE_COMPLETE") }
                                 val chunkApplied = lines.any { it.startsWith("A224_DEC0_CHUNK applied=1 ") }
                                 val lost = lines.any { it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true) }
-                                if (completed && chunkApplied && !lost && recovered == null) {
+                                val concatVerified = !concatPad || (lines.any { it.startsWith("A264_CONCAT_GATE status=PASS shape_valid=1 mismatches=0") } && lines.any { it.contains("A263_ZERO_VERIFIED_BYTES") } && lines.any { it.contains("A263_CONCAT_PRIMARY_ASSIGNED") })
+                                if (completed && chunkApplied && concatVerified && !lost && recovered == null) {
                                     stageFile.appendText("\nA254_PREFIX_RESULT status=PASS audio=none\n")
                                     return@runCatching FloatArray(0)
                                 }
@@ -919,7 +922,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_PROFILE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_CPU_OP")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY")
-                            android.system.Os.unsetenv("VOICESTUDIO_DECODER_PREFIX_ONLY")
+                            android.system.Os.unsetenv("VOICESTUDIO_DEC0_CONCAT_PAD")
+                        android.system.Os.unsetenv("VOICESTUDIO_DECODER_PREFIX_ONLY")
                             android.system.Os.unsetenv("VOICESTUDIO_DEC0_CHUNK")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_MARK_WEIGHTS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_THREADS")
@@ -949,7 +953,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { stageFile.appendText("\nTEST_NATIVE_RESULT success=${result.isSuccess} elapsed_ms=${SystemClock.elapsedRealtime() - started} error=${result.exceptionOrNull()?.message ?: ""}\n") }
             result.fold(onSuccess = { audio ->
                 if (prefixOnly) {
-                    _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "DEC0 completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "DEC0 diagnostic PASS; no audio or waveform validation", status = "GPU prefix diagnostic completed") }
+                    _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "DEC0 completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = if (concatPad) "DEC0 CONCAT numerical gate PASS; no audio generated" else "DEC0 diagnostic PASS; no audio or waveform validation", status = "GPU prefix diagnostic completed") }
                     saveDecoderTestState()
                     return@fold
                 }
@@ -2833,6 +2837,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                     Text("Force stop app in Android Settings, then reopen / 请在系统设置中强行停止应用后重新打开", color = MaterialTheme.colorScheme.primary)
             }
         }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderConcatPrefix,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU DEC0 CONCAT") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderPrefix,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU DEC0 prefix only") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderChunkedDec0,
