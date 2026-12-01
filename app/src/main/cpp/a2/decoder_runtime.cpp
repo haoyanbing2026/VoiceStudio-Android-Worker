@@ -275,6 +275,33 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 i, ggml_op_name(t->op), t->name, ggml_nbytes(t));
                         }
                     }
+                    // Rank unique tensor objects by logical byte span, not allocation cost.
+                    struct LargeTensor { const ggml_tensor * t; int node; int source; };
+                    std::vector<LargeTensor> large;
+                    auto collect = [&](const ggml_tensor * t, int node, int source) {
+                        if (!t || ggml_nbytes(t) < 16u * 1024u * 1024u) return;
+                        for (const auto & e : large) if (e.t == t) return;
+                        large.push_back({t, node, source});
+                    };
+                    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                        auto * t = ggml_graph_node(gf, i);
+                        if (ggml_backend_sched_get_tensor_backend(state.sched, t) != state.backend) continue;
+                        collect(t, i, -1);
+                        for (int j = 0; j < GGML_MAX_SRC; ++j) collect(t->src[j], i, j);
+                    }
+                    std::sort(large.begin(), large.end(), [](const LargeTensor & a, const LargeTensor & b) {
+                        return ggml_nbytes(a.t) > ggml_nbytes(b.t);
+                    });
+                    std::fprintf(f, "A223_LARGE_TENSORS count=%zu threshold_bytes=16777216\n", large.size());
+                    for (size_t k = 0; k < std::min<size_t>(large.size(), 24); ++k) {
+                        const auto & e = large[k];
+                        const auto * t = e.t;
+                        std::fprintf(f, "A223_LARGE_TENSOR rank=%zu node=%d source=%d consumer=%s op=%s name=%s type=%s bytes=%zu shape=%lld,%lld,%lld,%lld view=%d contiguous=%d\n",
+                            k+1, e.node, e.source, ggml_op_name(ggml_graph_node(gf,e.node)->op),
+                            ggml_op_name(t->op), t->name, ggml_type_name(t->type), ggml_nbytes(t),
+                            (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2], (long long)t->ne[3],
+                            int(t->view_src != nullptr), int(ggml_is_contiguous(t)));
+                    }
                     std::fprintf(f, "A223_DEVICE_GRAPH largest_tensor_bytes=%zu unsupported_assigned=%u\n", largest, unsupported);
                     std::fflush(f); fsync(fileno(f));
                 }
