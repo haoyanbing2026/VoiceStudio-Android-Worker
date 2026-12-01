@@ -732,7 +732,29 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         } else {
                             decoder_stage("A274_GRAPH_B_GPU_INPUT", static_cast<int>(ggml_nbytes(latent)));
                             ggml_backend_tensor_copy(snapshot, latent);
-                        ggml_backend_synchronize(state.backend);
+                            ggml_backend_synchronize(state.backend);
+                            // Verify the complete GPU-to-GPU handoff before
+                            // submitting any DEC0 convolution commands.
+                            const size_t transfer_bytes = ggml_nbytes(snapshot);
+                            std::vector<unsigned char> source_bytes(transfer_bytes);
+                            std::vector<unsigned char> target_bytes(transfer_bytes);
+                            ggml_backend_tensor_get(snapshot, source_bytes.data(), 0, transfer_bytes);
+                            ggml_backend_tensor_get(latent, target_bytes.data(), 0, transfer_bytes);
+                            size_t differing = 0;
+                            for (size_t i = 0; i < transfer_bytes; ++i)
+                                differing += source_bytes[i] != target_bytes[i];
+                            const bool transfer_ok = differing == 0;
+                            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                if (FILE * f = std::fopen(path, "a")) {
+                                    std::fprintf(f,
+                                        "A275_HANDOFF_GATE status=%s bytes=%zu differing_bytes=%zu\n",
+                                        transfer_ok ? "PASS" : "FAIL", transfer_bytes, differing);
+                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                }
+                            }
+                            if (!transfer_ok) {
+                                decoder_stage("A275_HANDOFF_MISMATCH", n_frames);
+                            } else {
                         decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
                         const ggml_status status =
                             ggml_backend_sched_graph_compute(state.sched, graph_b);
@@ -776,6 +798,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         } else {
                             decoder_stage("A274_GRAPH_B_COMPUTE_FAILED", static_cast<int>(status));
                         }
+                            }
                         }
                     } else {
                         decoder_stage("A274_GRAPH_B_ALLOC_OR_PLACEMENT_FAILED", n_frames);
