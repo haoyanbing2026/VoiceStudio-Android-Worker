@@ -1732,8 +1732,10 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
 // Standalone CPU recovery; caller must release any loaded engine first.
 bool recover_codec_cpu(const std::string & checkpoint, const std::string & tokenizer,
                        std::vector<float> & audio) {
+    const char * requested_trace = std::getenv("VOICESTUDIO_DECODER_TRACE");
+    const std::string trace = requested_trace && *requested_trace ? requested_trace : checkpoint + ".stages";
     auto stage = [&](const char * name) {
-        FILE * f = fopen((checkpoint + ".stages").c_str(), "a");
+        FILE * f = fopen(trace.c_str(), "a");
         if (f) { fprintf(f, "%lld %s\n", (long long)get_time_ms(), name); fflush(f); fsync(fileno(f)); fclose(f); }
     };
     stage("RECOVERY_BEGIN");
@@ -1750,7 +1752,7 @@ bool recover_codec_cpu(const std::string & checkpoint, const std::string & token
     if (!decoder.decode(codes.data(), frames, audio)) { stage("RECOVERY_DECODE_FAILED"); return false; }
     stage("RECOVERY_DECODE_END");
     const size_t cut = (size_t)reference_frames * qwen3_tts_codec_hop_length;
-    if (audio.size() != (size_t)frames * qwen3_tts_codec_hop_length || cut >= audio.size()) return false;
+    if (audio.size() != (size_t)frames * qwen3_tts_codec_hop_length || cut >= audio.size()) { stage("RECOVERY_AUDIO_SIZE_INVALID"); return false; }
     audio.erase(audio.begin(), audio.begin() + cut);
     stage("RECOVERY_AUDIO_READY");
     return true;
