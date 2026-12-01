@@ -140,7 +140,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             cur = ggml_cont(ctx0, ggml_view_3d(ctx0, cur, cur->ne[0] - 2 * pad, channels, 1, cur->nb[1], cur->nb[2], pad * cur->nb[0]));
             if (block.conv_t_b) cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, block.conv_t_b, 1, channels, 1));
         }
-        auto tiled_conv = [&](ggml_tensor * x, ggml_tensor * weight, int dilation) {
+        auto channel_tiled_conv = [&](ggml_tensor * x, ggml_tensor * weight, int dilation) {
             auto * w = as_f16_conv_weight(ctx0, weight);
             auto * col = ggml_im2col(ctx0, w, x, 1, 0, 0, 0, dilation, 0, false, GGML_TYPE_F16);
             auto * a = ggml_reshape_2d(ctx0, col, col->ne[0], col->ne[1] * col->ne[2]);
@@ -153,6 +153,27 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
                 joined = joined ? ggml_concat(ctx0, joined, mm, 1) : mm;
             }
             return ggml_reshape_3d(ctx0, joined, col->ne[1], w->ne[2], col->ne[2]);
+        };
+        // A2.30.2: opt-in time tiling for DEC4 residual convolutions.
+        // The input already includes causal left padding.
+        const char * f_tile = std::getenv("VOICESTUDIO_DECODER_F_TIME_TILED");
+        const bool f_time_tiled = dec4_only && f_tile && std::strcmp(f_tile, "1") == 0;
+        auto tiled_conv = [&](ggml_tensor * x, ggml_tensor * weight, int dilation) -> ggml_tensor * {
+            if (!f_time_tiled || weight->ne[0] == 1)
+                return channel_tiled_conv(x, weight, dilation);
+            const int64_t halo = (weight->ne[0] - 1) * dilation;
+            const int64_t total = x->ne[0] - halo;
+            constexpr int64_t tile = 32768;
+            ggml_tensor * joined = nullptr;
+            for (int64_t pos = 0; pos < total; pos += tile) {
+                const int64_t len = std::min(tile, total-pos);
+                auto * v = ggml_view_3d(ctx0, x, len+halo, x->ne[1], x->ne[2],
+                    x->nb[1], x->nb[2], pos*x->nb[0]);
+                auto * part = channel_tiled_conv(ggml_cont(ctx0,v), weight, dilation);
+                ggml_format_name(part, "a2302_f_time_tile_%lld", (long long)pos);
+                joined = joined ? ggml_concat(ctx0, joined, part, 0) : part;
+            }
+            return joined;
         };
         for (int i = 0; i < 3; ++i) {
             const auto & res = block.res[i];
