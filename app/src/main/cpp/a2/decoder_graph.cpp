@@ -114,12 +114,24 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             if (graph_ctx_out) *graph_ctx_out = nullptr;
             return nullptr;
         }
+        // F subgraph selector: -1 legacy, 0 upsample, 1..3 residual blocks.
+        int f_substage = -1;
+        if (dec4_only) {
+            if (const char * value = std::getenv("VOICESTUDIO_DECODER_F_SUBSTAGE")) {
+                char * end = nullptr;
+                const long n = std::strtol(value, &end, 10);
+                if (end != value && *end == '\0' && n >= 0 && n <= 3) f_substage = (int)n;
+            }
+        }
+        const bool f_residual_only = f_substage > 0;
         auto * input = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32,
-            (int64_t)n_frames * (dec4_only ? 640 : (dec3_only ? 160 : (dec2_only ? 32 : 4))), dec4_only ? model.dec_blocks[2].conv_t_w->ne[1] : (dec3_only ? model.dec_blocks[1].conv_t_w->ne[1] : (dec2_only ? model.dec_blocks[0].conv_t_w->ne[1] : cfg.decoder_dim)), 1, 1);
+            (int64_t)n_frames * (f_residual_only ? 1920 : (dec4_only ? 640 : (dec3_only ? 160 : (dec2_only ? 32 : 4)))),
+            f_residual_only ? model.dec_blocks[3].conv_t_w->ne[1] : (dec4_only ? model.dec_blocks[2].conv_t_w->ne[1] : (dec3_only ? model.dec_blocks[1].conv_t_w->ne[1] : (dec2_only ? model.dec_blocks[0].conv_t_w->ne[1] : cfg.decoder_dim))), 1, 1);
         ggml_set_name(input, dec4_only ? "a2817_dec4_input" : dec3_only ? "a2816_dec3_input" : dec2_only ? "a2815_dec2_input" : "a2814_dec1_input");
         ggml_set_input(input);
         const auto & block = model.dec_blocks[dec4_only ? 3 : (dec3_only ? 2 : (dec2_only ? 1 : 0))];
         auto * cur = input;
+        if (!f_residual_only) {
         if (block.snake_alpha && block.snake_beta)
             cur = apply_snake(ctx0, cur, block.snake_alpha, block.snake_beta,
                               block.snake_alpha_exp, block.snake_inv_beta_exp);
@@ -139,6 +151,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             const int pad = kernel - stride;
             cur = ggml_cont(ctx0, ggml_view_3d(ctx0, cur, cur->ne[0] - 2 * pad, channels, 1, cur->nb[1], cur->nb[2], pad * cur->nb[0]));
             if (block.conv_t_b) cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, block.conv_t_b, 1, channels, 1));
+        }
         }
         auto channel_tiled_conv = [&](ggml_tensor * x, ggml_tensor * weight, int dilation) {
             auto * w = as_f16_conv_weight(ctx0, weight);
@@ -187,6 +200,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             return parts.empty() ? nullptr : parts.front();
         };
         for (int i = 0; i < 3; ++i) {
+            if (f_substage == 0 || (f_substage > 0 && i != f_substage-1)) continue;
             const auto & res = block.res[i];
             auto * residual = cur;
             if (res.act1_alpha) cur = apply_snake(ctx0, cur, res.act1_alpha, res.act1_beta, res.act1_alpha_exp, res.act1_inv_beta_exp);
