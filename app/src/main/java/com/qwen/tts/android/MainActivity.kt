@@ -812,6 +812,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_DEC0_CHUNK", if (chunkDec0) "128" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_MARK_WEIGHTS", if (markWeights) "1" else "0", true)
                         stageFile.appendText("\nA222_DECODER_POLICY mark_weights=$markWeights\n")
+                        stageFile.appendText("A253_VULKAN_POLICY active=${VulkanPolicyApplication.activeMode}\n")
                         stageFile.appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
                         android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", stageFile.absolutePath, true)
                             if (probe) {
@@ -2253,6 +2254,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         engine?.close()
         engine = null
         super.onCleared()
+    }
+}
+
+class VulkanPolicyApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val requested = getSharedPreferences("voicestudio_vulkan_policy", MODE_PRIVATE)
+            .getString("next_mode", "standard")
+        activeMode = if (requested == "compatible" || requested == "synchronous") requested else "standard"
+        for (key in listOf("GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2", "GGML_VK_DISABLE_ASYNC")) {
+            android.system.Os.unsetenv(key)
+        }
+        if (activeMode == "compatible") {
+            android.system.Os.setenv("GGML_VK_DISABLE_COOPMAT", "1", true)
+            android.system.Os.setenv("GGML_VK_DISABLE_COOPMAT2", "1", true)
+        } else if (activeMode == "synchronous") {
+            android.system.Os.setenv("GGML_VK_DISABLE_ASYNC", "1", true)
+        }
+    }
+    companion object {
+        var activeMode: String = "standard"
+            private set
     }
 }
 
