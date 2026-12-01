@@ -407,6 +407,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 constexpr char chunk_prefix[] = "dec0_chunk_matmul_";
                 bool match = t->op == GGML_OP_MUL_MAT &&
                     std::strncmp(t->name, chunk_prefix, sizeof(chunk_prefix)-1) == 0;
+                constexpr char isolate_prefix[] = "dec0_isolate_";
+                if (std::strncmp(t->name, isolate_prefix, sizeof(isolate_prefix)-1) == 0 &&
+                    (t->op == GGML_OP_PAD || t->op == GGML_OP_CONT || t->op == GGML_OP_IM2COL))
+                    match = true;
                 for (const char * name : boundaries)
                     if (std::strcmp(t->name, name) == 0) { match = true; break; }
                 auto & p = *static_cast<A221Profile *>(data);
