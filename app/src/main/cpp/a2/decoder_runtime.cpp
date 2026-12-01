@@ -577,6 +577,43 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             }
         }
     };
+    auto col2im_oracle = [&](ggml_tensor * t,const char * stage,int index) {
+        if(!t || t->op!=GGML_OP_COL2IM_1D) return;
+        auto * src=t->src[0];
+        int32_t params[3]; std::memcpy(params,t->op_params,sizeof(params));
+        const int64_t stride=params[0], oc=params[1], pad=params[2];
+        size_t tested=0; double e2=0,r2=0,maxerr=0;
+        if(src && src->type==GGML_TYPE_F32 && t->type==GGML_TYPE_F32 &&
+            ggml_is_contiguous(src) && ggml_is_contiguous(t) &&
+            stride>0 && oc>0 && pad>=0 && src->ne[0]%oc==0 &&
+            t->ne[1]==oc && src->ne[1]>0 && src->ne[0]>0 &&
+            src->ne[2]==1 && src->ne[3]==1 && t->ne[2]==1 && t->ne[3]==1) {
+            const int64_t k=src->ne[0]/oc, nt=src->ne[1], out=t->ne[0];
+            if(out==(nt-1)*stride+k-2*pad) {
+                for(int64_t c=0;c<oc;c+=std::max<int64_t>(1,oc/8)) {
+                    for(int64_t p=0;p<out;p+=std::max<int64_t>(1,out/16)) {
+                        double ref=0;
+                        const int64_t absolute=p+pad;
+                        for(int64_t j=std::max<int64_t>(0,(absolute-k+stride)/stride);j<=std::min<int64_t>(nt-1,absolute/stride);++j) {
+                            const int64_t tap=absolute-j*stride;
+                            if(tap<0 || tap>=k) continue;
+                            float v=0;
+                            ggml_backend_tensor_get(src,&v,j*src->nb[1]+(c*k+tap)*sizeof(float),sizeof(float));
+                            ref+=v;
+                        }
+                        float actual=0;
+                        ggml_backend_tensor_get(t,&actual,c*t->nb[1]+p*sizeof(float),sizeof(float));
+                        double d=actual-ref;e2+=d*d;r2+=ref*ref;maxerr=std::max(maxerr,std::abs(d));++tested;
+                    }
+                }
+            }
+        }
+        double rel=std::sqrt(e2/std::max(r2,1e-20));
+        if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) if(FILE * f=std::fopen(path,"a")) {
+            std::fprintf(f,"A2820_COL2IM_ORACLE stage=%s index=%d status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\n",stage,index,!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.001?"PASS":"FAIL",tested,rel,maxerr);
+            std::fclose(f);
+        }
+    };
     auto health_probe = [&]() -> bool {
             decoder_stage("A288_HEALTH_ALLOC_BEGIN", n_frames);
             ggml_init_params hp = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
@@ -660,7 +697,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
                 const bool layout_probe = t->op==GGML_OP_CONT && t->src[0] &&
                     t->type==GGML_TYPE_F32 && t->src[0]->type==GGML_TYPE_F32;
-                if (!boundary && !fine && !projection_probe && !attention_probe && !layout_probe) continue;
+                if (!boundary && !fine && !projection_probe && !attention_probe && !layout_probe && t->op!=GGML_OP_COL2IM_1D) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -791,6 +828,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                 }
                 if (projection_probe) matmul_oracle(t,"A",i);
+                col2im_oracle(t,"A",i);
                 if(layout_probe && profile.path) {
                     auto * src=t->src[0];
                     size_t tested=0,bad=0;
