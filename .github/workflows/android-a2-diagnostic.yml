@@ -133,6 +133,27 @@ jobs:
             exit 1
           fi
           echo "Pinned signing certificate verified: $actual_fingerprint"
+          commit="$(git rev-parse HEAD)"
+          apk="artifacts/apk/voicestudio-android-a2-diagnostic-arm64-v8a.apk"
+          if grep -q 'A2823_NATIVE_COMMIT_' app/src/main/cpp/a2/decoder_runtime.cpp; then
+            "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > artifacts/apk/apk-badging.txt
+            grep -F "versionName='0.3.16-a2.28.23-${commit:0:12}'" artifacts/apk/apk-badging.txt
+            python3 - "$apk" "$commit" <<'PY'
+          import sys, zipfile, hashlib
+          apk, commit = sys.argv[1:]
+          with zipfile.ZipFile(apk) as z:
+              path = "lib/arm64-v8a/libqwen3_tts_jni.so"
+              data = z.read(path)
+              marker = ("A2823_NATIVE_COMMIT_" + commit).encode()
+              if marker not in data:
+                  raise SystemExit("Native build identity mismatch")
+              with open("artifacts/apk/native-build-identity.txt", "w") as f:
+                  f.write("commit=" + commit + "\n")
+                  f.write("library=" + path + "\n")
+                  f.write("sha256=" + hashlib.sha256(data).hexdigest() + "\n")
+              print("Verified packaged native commit:", commit)
+          PY
+          fi
           sha256sum artifacts/apk/*.apk | tee artifacts/apk/SHA256SUMS.txt
           ls -lh artifacts/apk
 
