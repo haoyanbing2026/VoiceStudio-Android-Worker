@@ -253,6 +253,31 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 }
             }
             if (FILE * f = std::fopen(path, "a")) {
+                auto primary_dev = ggml_backend_get_device(state.backend);
+                if (primary_dev) {
+                    size_t free_bytes = 0, total_bytes = 0;
+                    ggml_backend_dev_memory(primary_dev, &free_bytes, &total_bytes);
+                    auto buft = ggml_backend_get_default_buffer_type(state.backend);
+                    std::fprintf(f, "A223_DEVICE name=%s description=%s free_bytes=%zu total_bytes=%zu allocator_block_limit=%zu\n",
+                        ggml_backend_name(state.backend), ggml_backend_dev_description(primary_dev),
+                        free_bytes, total_bytes, ggml_backend_buft_get_max_size(buft));
+                    unsigned unsupported = 0;
+                    size_t largest = 0;
+                    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+                        auto * t = ggml_graph_node(gf, i);
+                        if (ggml_backend_sched_get_tensor_backend(state.sched, t) != state.backend) continue;
+                        largest = std::max(largest, ggml_nbytes(t));
+                        for (int j = 0; j < GGML_MAX_SRC; ++j)
+                            if (t->src[j]) largest = std::max(largest, ggml_nbytes(t->src[j]));
+                        if (!ggml_backend_supports_op(state.backend, t)) {
+                            ++unsupported;
+                            std::fprintf(f, "A223_UNSUPPORTED_ASSIGNED index=%d op=%s name=%s bytes=%zu\n",
+                                i, ggml_op_name(t->op), t->name, ggml_nbytes(t));
+                        }
+                    }
+                    std::fprintf(f, "A223_DEVICE_GRAPH largest_tensor_bytes=%zu unsupported_assigned=%u\n", largest, unsupported);
+                    std::fflush(f); fsync(fileno(f));
+                }
                 std::fprintf(f, "A221_DECODER_SCHED splits=%d copy_slots=%d backends=%d\n",
                     ggml_backend_sched_get_n_splits(state.sched),
                     ggml_backend_sched_get_n_copies(state.sched),
