@@ -1726,6 +1726,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     audit.put("sample_count", outcome.audio?.size ?: 0)
                                     audit.put("time_ms", outcome.timeMs)
                                     audit.put("decode_ms", outcome.decodeMs)
+                                    val audioSeconds = if (outcome.sampleRate > 0) (outcome.audio?.size ?: 0).toDouble() / outcome.sampleRate else 0.0
+                                    val wallMs = audit.optLong("native_wall_ms")
+                                    audit.put("performance", org.json.JSONObject()
+                                        .put("audio_seconds", audioSeconds)
+                                        .put("native_wall_ms", wallMs)
+                                        .put("generation_ms", outcome.generateMs)
+                                        .put("decode_ms", outcome.decodeMs)
+                                        .put("native_rtf", if (audioSeconds > 0) wallMs / 1000.0 / audioSeconds else org.json.JSONObject.NULL)
+                                        .put("decode_rtf", if (audioSeconds > 0) outcome.decodeMs / 1000.0 / audioSeconds else org.json.JSONObject.NULL))
+
                                     audit.put("decode_frames", outcome.decodeFrames)
                                     audit.put("decode_samples", outcome.decodeSamples)
                                     audit.put("decode_graph_compute_ms", outcome.decodeGraphComputeMs)
