@@ -737,7 +737,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                     if (FILE * f = std::fopen(path, "a")) {
                                         std::fprintf(f,
-                                            "A275_GRAPH_B_FEATURE_GATE status=%s elements=%zu nonfinite=%zu peak=%.9g energy=%.9g\\n",
+                                            "A275_GRAPH_B_FEATURE_GATE status=%s elements=%zu nonfinite=%zu peak=%.9g energy=%.9g\n",
                                             graph_b_ok ? "PASS" : "FAIL", count,
                                             nonfinite, peak, energy);
                                         std::fflush(f); fsync(fileno(f)); std::fclose(f);
