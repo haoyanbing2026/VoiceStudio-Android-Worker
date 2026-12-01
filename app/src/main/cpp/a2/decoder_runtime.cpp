@@ -877,6 +877,44 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 decoder_stage("A286_GRAPH_B_READBACK_BEGIN", n_frames);
                                 ggml_backend_tensor_get(output_b, features.data(), 0,
                                     count * sizeof(float));
+                                // A2.28.19: independent scalar DEC0 oracle on the same live input.
+                                // Diagnostic only; never substitute CPU output for GPU audio.
+                                {
+                                    auto * w = model.dec0_conv_w;
+                                    const size_t t = (size_t)latent->ne[0], ci = (size_t)latent->ne[1];
+                                    const size_t co = (size_t)output_b->ne[1];
+                                    if (w && w->type == GGML_TYPE_F16 && ggml_is_contiguous(w) &&
+                                        w->ne[0] == 7 && w->ne[1] == (int64_t)ci && w->ne[2] == (int64_t)co &&
+                                        t && co && (!model.dec0_conv_b || (model.dec0_conv_b->type == GGML_TYPE_F32 &&
+                                        ggml_is_contiguous(model.dec0_conv_b)))) {
+                                        std::vector<float> input(t*ci), bias(co,0);
+                                        std::vector<ggml_fp16_t> weights(7*ci);
+                                        ggml_backend_tensor_get(latent,input.data(),0,input.size()*sizeof(float));
+                                        if (model.dec0_conv_b) ggml_backend_tensor_get(model.dec0_conv_b,bias.data(),0,co*sizeof(float));
+                                        double err2=0, ref2=0, maxerr=0;
+                                        size_t tested=0;
+                                        for (size_t oc=0; oc<co; oc+=std::max<size_t>(1,co/16)) {
+                                            ggml_backend_tensor_get(w,weights.data(),oc*weights.size()*sizeof(ggml_fp16_t),weights.size()*sizeof(ggml_fp16_t));
+                                            for (size_t pos=0;pos<t;pos+=std::max<size_t>(1,t/16)) {
+                                                double ref=bias[oc];
+                                                for(size_t ic=0;ic<ci;++ic) for(size_t k=0;k<7;++k) {
+                                                    if(pos+k<6) continue;
+                                                    float x=input[ic*t+pos+k-6];
+                                                    ref+=(double)ggml_fp16_to_fp32(ggml_fp32_to_fp16(x))*ggml_fp16_to_fp32(weights[ic*7+k]);
+                                                }
+                                                double delta=features[oc*t+pos]-ref;
+                                                err2+=delta*delta; ref2+=ref*ref; maxerr=std::max(maxerr,std::abs(delta)); ++tested;
+                                            }
+                                        }
+                                        double rel=std::sqrt(err2/std::max(ref2,1e-20));
+                                        if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                            if(FILE * f=std::fopen(path,"a")) {
+                                                std::fprintf(f,"A2819_B_SCALAR_ORACLE status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\\n",std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel,maxerr);
+                                                std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                            }
+                                        }
+                                    } else decoder_stage("A2819_B_SCALAR_ORACLE_UNAVAILABLE",n_frames);
+                                }
                                 size_t nonfinite = 0;
                                 double energy = 0.0;
                                 float peak = 0.0f;
