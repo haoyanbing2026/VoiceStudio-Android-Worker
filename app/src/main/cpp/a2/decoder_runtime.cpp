@@ -966,7 +966,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                         double rel=std::sqrt(err2/std::max(ref2,1e-20));
                                         if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                             if(FILE * f=std::fopen(path,"a")) {
-                                                std::fprintf(f,"A2819_B_SCALAR_ORACLE status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\\n",std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel,maxerr);
+                                                std::fprintf(f,"A2819_B_SCALAR_ORACLE status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\n",std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel,maxerr);
                                                 std::fflush(f); fsync(fileno(f)); std::fclose(f);
                                             }
                                         }
