@@ -333,14 +333,15 @@ size_t GGUFLoader::get_data_offset() const {
     return gguf_get_data_offset(ctx_);
 }
 
-bool load_tensor_data_from_file(
+bool load_tensor_data_with_backend(
     const std::string & path,
     struct gguf_context * ctx,
     struct ggml_context * model_ctx,
     const std::map<std::string, struct ggml_tensor *> & tensors,
     ggml_backend_buffer_t & buffer,
     std::string & error_msg,
-    enum ggml_backend_dev_type preferred_backend_type
+    enum ggml_backend_dev_type preferred_backend_type,
+    ggml_backend_t borrowed_backend
 ) {
     const backend_preference preference = get_backend_preference();
 #ifdef QWEN3_TTS_VULKAN_ENABLED
@@ -358,7 +359,7 @@ bool load_tensor_data_from_file(
         }
     }
 #endif
-    ggml_backend_t backend = init_backend_by_type(preferred_backend_type);
+    ggml_backend_t backend = borrowed_backend ? borrowed_backend : init_backend_by_type(preferred_backend_type);
     const bool allow_fallback = false; // Hybrid weights must match the selected compute device.
     if (!backend && allow_fallback) {
         if (preferred_backend_type != GGML_BACKEND_DEVICE_TYPE_IGPU) {
@@ -389,7 +390,7 @@ bool load_tensor_data_from_file(
     buffer = ggml_backend_alloc_ctx_tensors(model_ctx, backend);
     if (!buffer) {
         error_msg = "Failed to allocate tensor buffer";
-        ggml_backend_free(backend);
+        if (!borrowed_backend) ggml_backend_free(backend);
         return false;
     }
     
@@ -397,7 +398,7 @@ bool load_tensor_data_from_file(
     FILE * f = fopen(path.c_str(), "rb");
     if (!f) {
         error_msg = "Failed to open file for reading: " + path;
-        ggml_backend_free(backend);
+        if (!borrowed_backend) ggml_backend_free(backend);
         return false;
     }
     
@@ -431,7 +432,7 @@ bool load_tensor_data_from_file(
 #endif
             error_msg = "Failed to seek to tensor data: " + std::string(name);
             fclose(f);
-            ggml_backend_free(backend);
+            if (!borrowed_backend) ggml_backend_free(backend);
             return false;
         }
         
@@ -442,7 +443,7 @@ bool load_tensor_data_from_file(
                     error_msg="Failed to read decoder weight block: "+std::string(name)+" offset="+std::to_string(pos);
                     fclose(f);
                     ggml_backend_synchronize(backend);
-                    ggml_backend_free(backend);
+                    if (!borrowed_backend) ggml_backend_free(backend);
                     return false;
                 }
                 ggml_backend_tensor_set(tensor,stream_buf.data(),pos,len);
@@ -453,7 +454,7 @@ bool load_tensor_data_from_file(
         if (fread(read_buf.data(), 1, nbytes, f) != nbytes) {
             error_msg = "Failed to read tensor data: " + std::string(name);
             fclose(f);
-            ggml_backend_free(backend);
+            if (!borrowed_backend) ggml_backend_free(backend);
             return false;
         }
         
@@ -474,7 +475,7 @@ bool load_tensor_data_from_file(
                                   " offset="+std::to_string(pos);
                         fclose(f);
                         ggml_backend_synchronize(backend);
-                        ggml_backend_free(backend);
+                        if (!borrowed_backend) ggml_backend_free(backend);
                         return false;
                     }
                 }
@@ -516,16 +517,28 @@ bool load_tensor_data_from_file(
             if(!ok) {
                 error_msg="Vulkan VQ final verification failed: "+std::string(name)+" offset="+std::to_string(pos);
                 fclose(f);
-                ggml_backend_free(backend);
+                if (!borrowed_backend) ggml_backend_free(backend);
                 return false;
             }
         }
     }
     fclose(f);
     ggml_backend_synchronize(backend);
-    ggml_backend_free(backend);
+    if (!borrowed_backend) ggml_backend_free(backend);
     
     return true;
+}
+
+bool load_tensor_data_from_file(
+    const std::string & path,
+    struct gguf_context * ctx,
+    struct ggml_context * model_ctx,
+    const std::map<std::string, struct ggml_tensor *> & tensors,
+    ggml_backend_buffer_t & buffer,
+    std::string & error_msg,
+    enum ggml_backend_dev_type preferred_backend_type
+) {
+    return load_tensor_data_with_backend(path,ctx,model_ctx,tensors,buffer,error_msg,preferred_backend_type,nullptr);
 }
 
 void free_ggml_resources(struct ggml_context * ctx, ggml_backend_buffer_t buffer) {
