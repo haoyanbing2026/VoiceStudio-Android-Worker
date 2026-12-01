@@ -1904,6 +1904,26 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     auto * graph = decoder_internal::ops::build_graph_impl(*this, n_frames, &gr.ctx);
                                     gr.sched = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
                                     auto * source = ggml_graph_get_tensor(gf4, "a2817_dec4_output");
+                                    // A2.30.1: pack a time slice without changing channel order.
+                                    // The bounded host staging row is a transport buffer, not CPU inference.
+                                    auto upload_final_tile = [&](ggml_tensor * dst, size_t begin, size_t count) -> bool {
+                                        if (!source || !dst || source->type != GGML_TYPE_F32 ||
+                                            dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(source) ||
+                                            !ggml_is_contiguous(dst) || !source->buffer || !dst->buffer ||
+                                            source->ne[2] != 1 || source->ne[3] != 1 ||
+                                            dst->ne[2] != 1 || dst->ne[3] != 1 ||
+                                            source->ne[1] != dst->ne[1] || dst->ne[0] != (int64_t)count ||
+                                            begin > (size_t)source->ne[0] || count == 0 ||
+                                            count > (size_t)source->ne[0] - begin) return false;
+                                        std::vector<float> row(count);
+                                        for (int64_t c = 0; c < source->ne[1]; ++c) {
+                                            ggml_backend_tensor_get(source, row.data(),
+                                                (size_t)c * source->nb[1] + begin * sizeof(float), count * sizeof(float));
+                                            ggml_backend_tensor_set(dst, row.data(),
+                                                (size_t)c * dst->nb[1], count * sizeof(float));
+                                        }
+                                        return health_probe();
+                                    };
                                     bool ok = false;
                                     if (graph && gr.ctx && gr.sched && source) {
                                         auto * in = ggml_graph_get_tensor(graph, "a2818_final_input");
