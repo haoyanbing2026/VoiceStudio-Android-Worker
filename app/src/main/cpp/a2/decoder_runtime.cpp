@@ -538,7 +538,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     auto matmul_oracle = [&](ggml_tensor * node, const char * stage, int index) {
         if (!node || node->op != GGML_OP_MUL_MAT) return;
         auto * a=node->src[0]; auto * b=node->src[1];
-        if (!a || !b || a->type!=GGML_TYPE_F16 || b->type!=GGML_TYPE_F16 ||
+        if (!a || !b || (a->type!=GGML_TYPE_F16 && a->type!=GGML_TYPE_F32) || (b->type!=GGML_TYPE_F16 && b->type!=GGML_TYPE_F32) ||
             node->type!=GGML_TYPE_F32 || !ggml_is_contiguous(a) ||
             !ggml_is_contiguous(b) || !ggml_is_contiguous(node) ||
             a->ne[0]!=b->ne[0] || a->ne[2]!=1 || b->ne[2]!=1 ||
@@ -546,15 +546,23 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             node->ne[1]!=b->ne[1] || a->ne[0]<=0 || a->ne[0]>65536 ||
             a->ne[1]<=0 || b->ne[1]<=0) return;
         const size_t k=a->ne[0], m=a->ne[1], n=b->ne[1];
-        std::vector<ggml_fp16_t> x(k), y(k);
+        std::vector<float> x(k), y(k);
+        std::vector<ggml_fp16_t> half(k);
+        auto read_row = [&](ggml_tensor * t, size_t row, std::vector<float> & dst) {
+            if(t->type==GGML_TYPE_F32) ggml_backend_tensor_get(t,dst.data(),row*t->nb[1],k*sizeof(float));
+            else {
+                ggml_backend_tensor_get(t,half.data(),row*t->nb[1],k*sizeof(ggml_fp16_t));
+                for(size_t z=0;z<k;++z) dst[z]=ggml_fp16_to_fp32(half[z]);
+            }
+        };
         double err=0, refenergy=0, maxerr=0;
         size_t tested=0;
         for(size_t j=0;j<n;j+=std::max<size_t>(1,n/3)) {
-            ggml_backend_tensor_get(b,y.data(),j*b->nb[1],k*sizeof(ggml_fp16_t));
+            read_row(b,j,y);
             for(size_t i=0;i<m;i+=std::max<size_t>(1,m/3)) {
-                ggml_backend_tensor_get(a,x.data(),i*a->nb[1],k*sizeof(ggml_fp16_t));
+                read_row(a,i,x);
                 double ref=0;
-                for(size_t z=0;z<k;++z) ref+=(double)ggml_fp16_to_fp32(x[z])*ggml_fp16_to_fp32(y[z]);
+                for(size_t z=0;z<k;++z) ref+=(double)x[z]*y[z];
                 float actual=0;
                 ggml_backend_tensor_get(node,&actual,j*node->nb[1]+i*sizeof(float),sizeof(float));
                 double d=actual-ref;
@@ -646,7 +654,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fflush(f); fsync(fileno(f)); std::fclose(f);
                     }
                 }
-                if (!boundary && !fine) continue;
+                const bool projection_probe = t->op == GGML_OP_MUL_MAT &&
+                    t->src[0] && t->src[1] && t->src[0]->ne[2]==1 && t->src[1]->ne[2]==1 &&
+                    t->src[0]->ne[3]==1 && t->src[1]->ne[3]==1;
+                if (!boundary && !fine && !projection_probe) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -776,7 +787,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fclose(f);
                     }
                 }
-                if (fine) matmul_oracle(t,"A",i);
+                if (projection_probe) matmul_oracle(t,"A",i);
 
                 if (!std::strcmp(t->name, "a289_upsample_0")) {
                     fine = true;
