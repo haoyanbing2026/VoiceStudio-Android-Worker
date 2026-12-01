@@ -210,6 +210,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cur);
 
     cur = ggml_pad_ext(ctx0, cur, 6, 0, 0, 0, 0, 0, 0, 0);
+    ggml_set_name(cur, "dec0_isolate_pad");
     auto * dec0_weight = as_f16_conv_weight(ctx0, model.dec0_conv_w);
     const char * dec0_chunk = std::getenv("VOICESTUDIO_DEC0_CHUNK");
     const int64_t kernel = dec0_weight->ne[0];
@@ -225,12 +226,18 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             auto * view = ggml_view_3d(ctx0, input, count + kernel - 1,
                 input->ne[1], input->ne[2], input->nb[1], input->nb[2],
                 start * input->nb[0]);
-            auto * block = ggml_conv_1d(ctx0, dec0_weight, ggml_cont(ctx0, view), 1, 0, 1);
+            auto * contiguous = ggml_cont(ctx0, view);
+            ggml_format_name(contiguous, "dec0_isolate_cont_%lld", (long long)start);
+            auto * block = ggml_conv_1d(ctx0, dec0_weight, contiguous, 1, 0, 1);
             // ggml_conv_1d returns a reshape view. Name the actual matmul
             // so the scheduler callback observes a computational node.
             if (block->op == GGML_OP_RESHAPE && block->src[0] &&
                 block->src[0]->op == GGML_OP_MUL_MAT) {
                 ggml_format_name(block->src[0], "dec0_chunk_matmul_%lld", (long long)start);
+                auto * col = block->src[0]->src[1];
+                while (col && (col->op == GGML_OP_RESHAPE || col->op == GGML_OP_VIEW)) col = col->src[0];
+                if (col && col->op == GGML_OP_IM2COL)
+                    ggml_format_name(col, "dec0_isolate_im2col_%lld", (long long)start);
             }
             ggml_format_name(block, "dec0_chunk_%lld", (long long)start);
             blocks.push_back(block);
