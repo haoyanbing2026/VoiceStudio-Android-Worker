@@ -80,6 +80,8 @@ struct PredictorGraphScope {
     std::array<PredictorGraphSnapshot, 15> slots{};
     unsigned hits = 0;
     unsigned captures = 0;
+    unsigned rejected = 0;
+    size_t retained_bytes = 0;
 };
 thread_local PredictorGraphScope predictor_graph_scope;
 constexpr size_t predictor_snapshot_limit = 2u * 1024u * 1024u;
@@ -98,6 +100,7 @@ bool predictor_snapshot_allowed(const TTSTransformer & self, ggml_backend_t back
 
 ggml_cgraph * restore_predictor_snapshot(int slot, void * arena, size_t capacity,
     const std::array<const void *, 7> & identity, int n_ctx, int n_past, bool bridge) {
+    if (slot < 0 || slot >= 15 || !arena) return nullptr;
     auto & s = predictor_graph_scope.slots[slot];
     if (!s.bytes || s.arena != arena || s.capacity != capacity || s.identity != identity ||
         s.n_ctx != n_ctx || s.n_past != n_past || s.bridge != bridge ||
@@ -105,6 +108,7 @@ ggml_cgraph * restore_predictor_snapshot(int slot, void * arena, size_t capacity
         s.ffn_fusion != predictor_cpu_ffn_enabled() ||
         s.softmax != predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX") ||
         s.view_elision != predictor_env_one("VOICESTUDIO_PREDICTOR_CPU_VIEW_ELISION")) {
+        predictor_graph_scope.retained_bytes -= s.used;
         s = {};
         return nullptr;
     }
@@ -119,12 +123,23 @@ ggml_cgraph * restore_predictor_snapshot(int slot, void * arena, size_t capacity
 void capture_predictor_snapshot(int slot, ggml_context * ctx, ggml_cgraph * graph,
     void * arena, size_t capacity, const std::array<const void *, 7> & identity,
     int n_ctx, int n_past, bool bridge) {
+    if (slot < 0 || slot >= 15 || !ctx || !graph || !arena) return;
     const size_t used = ggml_used_mem(ctx);
-    if (!used || used > capacity || used > predictor_snapshot_limit) return;
+    auto & scope = predictor_graph_scope;
+    auto & s = scope.slots[slot];
+    const auto begin = reinterpret_cast<uintptr_t>(arena);
+    const auto address = reinterpret_cast<uintptr_t>(graph);
+    constexpr size_t budget = 15 * predictor_snapshot_limit;
+    if (!used || used > capacity || used > predictor_snapshot_limit ||
+        address < begin || address - begin >= used ||
+        used > budget - (scope.retained_bytes - s.used)) {
+        ++scope.rejected;
+        return;
+    }
     auto bytes = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[used]);
-    if (!bytes) return;
+    if (!bytes) { ++scope.rejected; return; }
     std::memcpy(bytes.get(), arena, used);
-    auto & s = predictor_graph_scope.slots[slot];
+    scope.retained_bytes = scope.retained_bytes - s.used + used;
     s.bytes = std::move(bytes);
     s.used = used;
     s.capacity = capacity;
@@ -149,10 +164,10 @@ void a2304_predictor_graph_scope_begin(const TTSTransformer * owner) {
 
 void a2304_predictor_graph_scope_end() {
     const auto & s = predictor_graph_scope;
-    if (s.captures || s.hits) {
+    if (s.captures || s.hits || s.rejected) {
         if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
             if (FILE * f = std::fopen(path, "a")) {
-                std::fprintf(f, "A2304_PREDICTOR_GRAPH_REUSE captures=%u hits=%u\n", s.captures, s.hits);
+                std::fprintf(f, "A2304_PREDICTOR_GRAPH_REUSE captures=%u hits=%u rejected=%u retained_bytes=%zu\n", s.captures, s.hits, s.rejected, s.retained_bytes);
                 std::fclose(f);
             }
         }
