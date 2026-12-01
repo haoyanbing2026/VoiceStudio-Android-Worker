@@ -710,7 +710,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
     fun benchmarkDecoderSkipCopy() = runCodecRecovery(true, false, true, false, "", true)
     fun benchmarkDecoderMarkWeights() = runCodecRecovery(true, false, true, markWeights = true)
-    fun benchmarkDecoderGraphHandoff() = runCodecRecovery(true, false, true, deepProfile = false, markWeights = true, graphHandoff = true)
+    fun benchmarkDecoderGraphHandoff() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, graphHandoff = true)
     fun benchmarkDecoderConcatPrefix() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true, prefixOnly = true, concatPad = true)
     fun benchmarkDecoderPrefix() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true, prefixOnly = true)
     fun benchmarkDecoderChunkedDec0() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true)
@@ -845,7 +845,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val placed = lines.any { it.startsWith("A275_GRAPH_B_PLACEMENT ") && it.contains("cpu_compute=0") && it.contains("other_compute=0") }
                                 val lost = lines.any { it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true) }
                                 check(recovered == null) { "Graph handoff unexpectedly returned audio" }
-                                check(!lost && placed && required.all { marker -> lines.any { it.contains(marker) } }) { "Graph handoff incomplete; inspect stage log" }
+                                check(!lost && placed && required.all { marker -> lines.any { it.contains(marker) } }) {
+                                    val exception = lines.lastOrNull { it.startsWith("A223_JNI_RECOVERY EXCEPTION ") || it.startsWith("A223_GRAPH_EXCEPTION ") }
+                                    val completedBoundary = lines.lastOrNull { it.startsWith("A223_BOUNDARY_END ") }
+                                    val startedBoundary = lines.lastOrNull { it.startsWith("A223_BOUNDARY_BEGIN ") }
+                                    val missing = required.filterNot { marker -> lines.any { it.contains(marker) } }
+                                    listOfNotNull(
+                                        "Graph A/B handoff FAILED",
+                                        exception?.take(180),
+                                        startedBoundary?.take(100),
+                                        completedBoundary?.take(100),
+                                        if (missing.isNotEmpty()) "missing=" + missing.first() else null
+                                    ).joinToString("; ").take(420)
+                                }
                                 stageFile.appendText("\nA276_HANDOFF_RESULT status=PASS audio=none\n")
                                 return@runCatching FloatArray(0)
                             }
