@@ -157,7 +157,11 @@ private val backendOptions = listOf(
     BackendOption("gpu", "Vulkan GPU (experimental)", QwenEngine.BACKEND_GPU),
 )
 
-private val defaultBackendOption = backendOptions.first { it.id == "cpu" }
+private val defaultBackendOption = backendOptions.first { it.id == "hybrid" }
+
+// A2.30.5: validated FP16 Hybrid predictor profile (audits 40 and 42).
+private val validatedPredictorFusions = setOf("CPU_QKV", "CPU_FFN")
+private const val validatedPredictorThreads = 4
 
 private object QwenModel {
     private const val repo = "Serveurperso/Qwen3-TTS-GGUF"
@@ -260,9 +264,9 @@ data class QwenTtsUiState(
     val maxAudioTokens: Int = 512,
     val cpuThreads: Int = 0,
     val selectedCpuThreads: Int = 0,
-    val predictorFusions: Set<String> = emptySet(),
+    val predictorFusions: Set<String> = validatedPredictorFusions,
     val generationThreads: Int = 0,
-    val predictorThreads: Int = 0,
+    val predictorThreads: Int = validatedPredictorThreads,
     val decoderThreads: Int = 0,
     val decoderTestState: String = "IDLE",
     val decoderTestName: String = "",
@@ -1337,6 +1341,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val next = if (key in state.predictorFusions) state.predictorFusions - key else state.predictorFusions + key
         _uiState.update { it.copy(predictorFusions = next, loaded = false,
             activeBackendName = null, error = null, status = "Predictor options changed; load model") }
+    }
+
+    fun restoreValidatedPredictorProfile() {
+        val state = _uiState.value
+        if (state.busy || state.downloading) return
+        stopAudio()
+        engine?.close()
+        engine = null
+        _uiState.update { it.copy(predictorFusions = validatedPredictorFusions,
+            predictorThreads = validatedPredictorThreads, generationThreads = 0, decoderThreads = 0,
+            loaded = false, activeBackendName = null, error = null,
+            status = "Validated Predictor profile restored; load model") }
     }
 
     fun updatePredictorThreads(value: Int) {
@@ -2999,7 +3015,9 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                     Text(if (advanced) "Hide advanced diagnostics" else "Show advanced diagnostics")
                 }
                 if (advanced) {
-        Text("A2.30.4 experimental Predictor optimizations")
+        Text("A2.30.5 Predictor profile and experimental optimizations")
+         OutlinedButton(onClick = viewModel::restoreValidatedPredictorProfile,
+             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Restore validated Predictor profile") }
         OutlinedButton(
             onClick = { viewModel.updatePredictorThreads((state.predictorThreads + 1) % 9) },
             enabled = !state.busy && !state.downloading,
