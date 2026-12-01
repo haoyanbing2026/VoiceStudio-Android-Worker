@@ -66,13 +66,14 @@ void AudioTokenizerDecoder::unload_model() {
     auto & codebook_input_bufs = impl_->codebook_input_bufs;
     auto & positions_buf = impl_->positions_buf;
 
+    if (state.backend) ggml_backend_synchronize(state.backend);
+    if (state.backend_cpu) ggml_backend_synchronize(state.backend_cpu);
     decoder_internal::ops::release_cached_decode_graph(*this);
-    free_audio_decoder_model(model);
-
     if (state.sched) {
         ggml_backend_sched_free(state.sched);
         state.sched = nullptr;
     }
+    free_audio_decoder_model(model);
     if (state.backend) {
         if (state.backend_shared) {
             release_preferred_backend(state.backend);
@@ -148,6 +149,11 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     };
     unload_model();
     load_checkpoint("unload");
+    struct LoadGuard {
+        AudioTokenizerDecoder & decoder;
+        bool committed = false;
+        ~LoadGuard() { if (!committed) decoder.unload_model(); }
+    } guard{*this};
 
     GGUFLoader loader;
     if (!loader.open(model_path)) {
@@ -417,14 +423,14 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
         }
         return true;
     };
-    if (require_gpu && !initialize_backend()) { unload_model(); return false; }
+    if (require_gpu && !initialize_backend()) { return false; }
     if (require_gpu) load_checkpoint("gpu_init_before_upload");
     const bool loaded = require_gpu
         ? load_tensor_data_with_backend(model_path,gguf_ctx,model.ctx,model.tensors,
             model.buffer,error_msg,get_preferred_backend_type(),state.backend)
         : load_tensor_data_from_file(model_path,gguf_ctx,model.ctx,model.tensors,
             model.buffer,error_msg,get_preferred_backend_type());
-    if (!loaded) { unload_model(); return false; }
+    if (!loaded) { return false; }
 
 
     load_checkpoint("weight_load");
@@ -444,7 +450,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
 
     decoder_internal::ops::normalize_codebooks(*this);
     load_checkpoint("codebook_normalize");
-    if (!require_gpu && !initialize_backend()) { unload_model(); return false; }
+    if (!require_gpu && !initialize_backend()) { return false; }
     ggml_backend_dev_t device = ggml_backend_get_device(state.backend);
     const char * device_name = device ? ggml_backend_dev_name(device) : "Unknown";
     fprintf(stderr, "  AudioTokenizerDecoder backend: %s\n", device_name);
@@ -496,6 +502,7 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
 
     state.compute_meta.resize(ggml_tensor_overhead() * QWEN3_TTS_DEC_MAX_NODES + ggml_graph_overhead());
     load_checkpoint("scheduler_ready");
+    guard.committed = true;
 
     return true;
 }
