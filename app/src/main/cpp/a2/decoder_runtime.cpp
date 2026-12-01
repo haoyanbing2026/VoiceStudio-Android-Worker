@@ -684,10 +684,14 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 }
             } graph_mode;
             decoder_stage("A274_GRAPH_B_BUILD_BEGIN", n_frames);
-            if (decoder_internal::ops::ensure_cached_decode_graph(*this, n_frames)) {
-                auto * graph_b = state.decode_graph;
+            // The generic cache helper requires 16 codebook inputs; graph B
+            // intentionally has none. Build it directly with an owned context.
+            ggml_context * graph_b_ctx = nullptr;
+            auto * graph_b = decoder_internal::ops::build_graph_impl(
+                *this, n_frames, &graph_b_ctx);
+            if (graph_b && graph_b_ctx) {
                 auto * latent = ggml_graph_get_tensor(graph_b, "a274_latent_input");
-                auto * output_b = state.decode_audio_tensor;
+                auto * output_b = ggml_graph_get_tensor(graph_b, "audio");
                 if (latent && output_b && latent->type == GGML_TYPE_F32 &&
                     ggml_is_contiguous(latent) &&
                     latent->ne[0] == snapshot->ne[0] &&
@@ -807,8 +811,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     decoder_stage("A274_GRAPH_B_INPUT_INVALID", n_frames);
                 }
                 ggml_backend_sched_reset(state.sched);
-                decoder_internal::ops::release_cached_decode_graph(*this);
+                ggml_free(graph_b_ctx);
             } else {
+                if (graph_b_ctx) ggml_free(graph_b_ctx);
                 decoder_stage("A274_GRAPH_B_BUILD_FAILED", n_frames);
             }
             decoder_stage(graph_b_ok ? "A274_GRAPH_B_HANDOFF_COMPLETE" :
