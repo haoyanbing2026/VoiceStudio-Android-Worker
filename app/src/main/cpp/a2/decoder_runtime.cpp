@@ -1505,6 +1505,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 } else {
                     decoder_stage("A274_GRAPH_B_INPUT_INVALID", n_frames);
                 }
+                if (graph_b_ok && output_b && snapshot && output_b->buffer && snapshot->buffer &&
+                    output_b->buffer != snapshot->buffer && !output_b->view_src) {
+                    ggml_backend_synchronize(state.backend);
+                    ggml_backend_sched_reset(state.sched);
+                    decoder_internal::ops::release_cached_decode_graph(*this);
+                    ggml_backend_sched_free(state.sched);
+                    state.sched = nullptr;
+                    decoder_stage("A294_RELEASE_PREVIOUS_AFTER_B", n_frames);
+                    graph_b_ok = health_probe();
+                }
                 // A2.28.14: construct C while B's output allocation remains live.
                 if (graph_b_ok) {
                     struct Dec1Mode {
@@ -1981,8 +1991,13 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
             decoder_stage(graph_b_ok ? "A274_GRAPH_B_HANDOFF_COMPLETE" :
                 "A274_GRAPH_B_HANDOFF_FAILED", n_frames);
         }
-        ggml_backend_sched_reset(state.sched);
+        if (state.sched) ggml_backend_sched_reset(state.sched);
         decoder_internal::ops::release_cached_decode_graph(*this);
+        if (!state.sched) {
+            ggml_backend_t restored[] = {state.backend, state.backend_cpu};
+            state.sched = ggml_backend_sched_new(restored, nullptr, 2, QWEN3_TTS_DEC_MAX_NODES, false, true);
+            if (!state.sched) { samples.clear(); error_msg = "Failed to restore decoder scheduler"; return false; }
+        }
         const bool handoff_requested = handoff && std::strcmp(handoff, "1") == 0;
         if (handoff_requested && valid && snapshot_ok && graph_b_ok &&
             samples.size() == (size_t)n_frames * 1920) {
