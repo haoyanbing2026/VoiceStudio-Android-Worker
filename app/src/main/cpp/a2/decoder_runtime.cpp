@@ -404,7 +404,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     "pre_tfm_output", "upsample_output", "dec0_output",
                     "dec1_output", "dec2_output", "dec3_output", "dec4_output",
                     "dec5_output", "dec6_output", "audio"};
-                bool match = false;
+                constexpr char chunk_prefix[] = "dec0_chunk_matmul_";
+                bool match = t->op == GGML_OP_MUL_MAT &&
+                    std::strncmp(t->name, chunk_prefix, sizeof(chunk_prefix)-1) == 0;
                 for (const char * name : boundaries)
                     if (std::strcmp(t->name, name) == 0) { match = true; break; }
                 auto & p = *static_cast<A221Profile *>(data);
