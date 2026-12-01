@@ -396,6 +396,9 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     }
 
     decoder_internal::ops::normalize_codebooks(*this);
+    const char * staged = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+    const bool require_gpu = staged && std::strcmp(staged, "1") == 0;
+    if (require_gpu) shared_backend = false;
     state.backend_shared = shared_backend;
     state.backend = shared_backend
         ? init_preferred_backend("AudioTokenizerDecoder", &error_msg)
@@ -405,6 +408,13 @@ bool AudioTokenizerDecoder::load_model_impl(const std::string & model_path,
     }
 
     ggml_backend_dev_t device = ggml_backend_get_device(state.backend);
+    if (require_gpu && (!device ||
+        (ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_GPU &&
+         ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_IGPU))) {
+        unload_model();
+        error_msg = "A2.29.3 staged GPU decoder requires a GPU backend";
+        return false;
+    }
     const char * device_name = device ? ggml_backend_dev_name(device) : "Unknown";
     fprintf(stderr, "  AudioTokenizerDecoder backend: %s\n", device_name);
 
