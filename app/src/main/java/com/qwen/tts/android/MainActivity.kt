@@ -2705,6 +2705,12 @@ private fun SettingsScreen(viewModel: MainViewModel) {
     val auditLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         uri -> if (uri != null) viewModel.exportModelAudit(uri)
     }
+    val policyContext = LocalContext.current.applicationContext
+    val policyPrefs = remember(policyContext) {
+        policyContext.getSharedPreferences("voicestudio_vulkan_policy", android.content.Context.MODE_PRIVATE)
+    }
+    var nextGpuMode by remember { mutableStateOf(policyPrefs.getString("next_mode", "standard") ?: "standard") }
+    var policySaveError by remember { mutableStateOf(false) }
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Performance") }
     var advanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Column(
@@ -2779,6 +2785,24 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                         }
                     }
                 }
+        ElevatedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Vulkan mode / GPU 模式", style = MaterialTheme.typography.titleMedium)
+                Text("Active / 当前: ${VulkanPolicyApplication.activeMode}")
+                Text("Next launch / 下次启动: $nextGpuMode")
+                for ((mode, label) in listOf("standard" to "Standard GPU", "compatible" to "Compatible GPU (no COOPMAT)", "synchronous" to "Synchronous GPU")) {
+                    FilterChip(selected = nextGpuMode == mode,
+                        enabled = !state.busy && !state.downloading,
+                        onClick = {
+                            policySaveError = !policyPrefs.edit().putString("next_mode", mode).commit()
+                            if (!policySaveError) nextGpuMode = mode
+                        }, label = { Text(label) })
+                }
+                if (policySaveError) Text("Could not save GPU mode", color = MaterialTheme.colorScheme.error)
+                if (nextGpuMode != VulkanPolicyApplication.activeMode)
+                    Text("Force stop app in Android Settings, then reopen / 请在系统设置中强行停止应用后重新打开", color = MaterialTheme.colorScheme.primary)
+            }
+        }
         OutlinedButton(onClick = viewModel::benchmarkDecoderChunkedDec0,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU chunked DEC0") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderGpuStaged,
