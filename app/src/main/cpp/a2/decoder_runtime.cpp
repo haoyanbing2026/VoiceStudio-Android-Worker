@@ -949,6 +949,38 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         }
                     }
                     decoder_stage(bound ? "A2814_C_GPU_BINDING_OK" : "A2814_C_GPU_BINDING_FAILED", n_frames);
+                    bool c_ok = false;
+                    if (bound) {
+                        auto * out = ggml_graph_get_tensor(gc, "a2814_dec1_output");
+                        for (int i = 0; i < ggml_graph_n_nodes(gc); ++i) {
+                            auto * node = ggml_graph_node(gc, i);
+                            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                if (FILE * f = std::fopen(path, "a")) {
+                                    std::fprintf(f, "A2814_C_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
+                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                }
+                            }
+                            auto view = ggml_graph_view(gc, i, i + 1);
+                            if (ggml_backend_graph_compute(state.backend, &view) != GGML_STATUS_SUCCESS || !health_probe()) {
+                                bound = false; break;
+                            }
+                            decoder_stage("A2814_C_NODE_HEALTH_OK", i);
+                        }
+                        if (bound && out && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
+                            out->ne[0] == (int64_t)n_frames * 32 && out->ne[1] == model.dec_blocks[0].conv_t_w->ne[1] &&
+                            out->ne[2] == 1 && out->ne[3] == 1) {
+                            std::vector<float> values((size_t)ggml_nelements(out));
+                            ggml_backend_tensor_get(out, values.data(), 0, values.size() * sizeof(float));
+                            double energy = 0;
+                            c_ok = true;
+                            for (float v : values) {
+                                if (!std::isfinite(v)) { c_ok = false; break; }
+                                energy += (double)v * v;
+                            }
+                            c_ok = c_ok && std::isfinite(energy) && energy > 0;
+                        }
+                    }
+                    decoder_stage(c_ok ? "A2814_C_FEATURE_GATE_PASS" : "A2814_C_FEATURE_GATE_FAIL", n_frames);
                     if (sc) ggml_backend_sched_free(sc);
                     if (cc) ggml_free(cc);
                 }
