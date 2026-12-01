@@ -1862,6 +1862,24 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                             }
                         }
                                 if (f_ok) {
+                                    // Record host memory before the final graph allocation.
+                                    if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                        if (FILE * log = std::fopen(path, "a")) {
+                                            std::fprintf(log, "A294_MEMORY_BEFORE_G frames=%d\n", n_frames);
+                                            for (const char * file : {"/proc/self/status", "/proc/meminfo"}) {
+                                                if (FILE * mem = std::fopen(file, "r")) {
+                                                    char line[256];
+                                                    while (std::fgets(line, sizeof(line), mem)) {
+                                                        if (std::strncmp(line,"VmRSS:",6)==0 || std::strncmp(line,"VmHWM:",6)==0 ||
+                                                            std::strncmp(line,"MemAvailable:",13)==0 || std::strncmp(line,"SwapFree:",9)==0)
+                                                            std::fprintf(log,"A294_MEMORY %s",line);
+                                                    }
+                                                    std::fclose(mem);
+                                                }
+                                            }
+                                            std::fflush(log); fsync(fileno(log)); std::fclose(log);
+                                        }
+                                    }
                                     struct FinalMode {
                                         std::string old;
                                         bool had = false;
