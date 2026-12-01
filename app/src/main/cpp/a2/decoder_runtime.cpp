@@ -168,6 +168,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
     decoder_stage("GRAPH_BUILD_END", n_frames);
     struct ggml_cgraph * gf = state.decode_graph;
 
+    const char * graph_a_stage = std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY");
+    const bool graph_a_gpu_output = graph_a_stage && std::strcmp(graph_a_stage, "1") == 0 && state.backend_cpu;
     if (state.backend_cpu) {
         auto * output = state.decode_audio_tensor;
         if (!output || output->op != GGML_OP_DUP) {
@@ -192,8 +194,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             }
             decoder_stage("A221_CPU_OP_PINNED", selected);
         }
-        ggml_backend_sched_set_tensor_backend(state.sched, output, state.backend_cpu);
-        decoder_stage("OUTPUT_HOST_ASSIGNED", n_frames);
+        ggml_backend_sched_set_tensor_backend(state.sched, output,
+            graph_a_gpu_output ? state.backend : state.backend_cpu);
+        decoder_stage(graph_a_gpu_output ? "A282_OUTPUT_GPU_ASSIGNED" : "OUTPUT_HOST_ASSIGNED", n_frames);
     }
     const int64_t t_alloc_start = now_ms();
     decoder_stage("GRAPH_ALLOC_BEGIN", n_frames);
@@ -231,13 +234,15 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         decoder_stage("GRAPH_CPU_NODES", cpu_nodes);
         decoder_stage("GRAPH_OTHER_NODES", other_nodes);
         if (!state.decode_audio_tensor->buffer ||
-            !ggml_backend_buffer_is_host(state.decode_audio_tensor->buffer)) {
+            (graph_a_gpu_output ?
+                ggml_backend_sched_get_tensor_backend(state.sched, state.decode_audio_tensor) != state.backend :
+                !ggml_backend_buffer_is_host(state.decode_audio_tensor->buffer))) {
             error_msg = "Decoder readback output is not host accessible";
             decoder_stage("OUTPUT_HOST_BUFFER_INVALID", n_frames);
             ggml_backend_sched_reset(state.sched);
             return false;
         }
-        decoder_stage("OUTPUT_HOST_BUFFER_VALID", n_frames);
+        decoder_stage(graph_a_gpu_output ? "A282_OUTPUT_GPU_VALID" : "OUTPUT_HOST_BUFFER_VALID", n_frames);
     }
     timing.graph_alloc_ms = now_ms() - t_alloc_start;
 
