@@ -262,6 +262,7 @@ data class QwenTtsUiState(
     val selectedCpuThreads: Int = 0,
     val predictorFusions: Set<String> = emptySet(),
     val generationThreads: Int = 0,
+    val predictorThreads: Int = 0,
     val decoderThreads: Int = 0,
     val decoderTestState: String = "IDLE",
     val decoderTestName: String = "",
@@ -1329,13 +1330,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePredictorFusion(key: String) {
         val state = _uiState.value
-        if (state.busy || state.downloading || key !in setOf("QKV", "FFN", "SOFTMAX")) return
+        if (state.busy || state.downloading || key !in setOf("QKV", "FFN", "SOFTMAX", "CPU_QKV", "CPU_FFN", "GRAPH_REUSE", "CPU_VIEW_ELISION", "NUMERIC_AUDIT")) return
         stopAudio()
         engine?.close()
         engine = null
         val next = if (key in state.predictorFusions) state.predictorFusions - key else state.predictorFusions + key
         _uiState.update { it.copy(predictorFusions = next, loaded = false,
             activeBackendName = null, error = null, status = "Predictor options changed; load model") }
+    }
+
+    fun updatePredictorThreads(value: Int) {
+        if (_uiState.value.busy || _uiState.value.downloading || value !in 0..8) return
+        _uiState.update { it.copy(predictorThreads = value) }
     }
 
     fun updatePhaseThreads(generation: Int, decoder: Int) {
@@ -1620,6 +1626,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 .put("available_processors", Runtime.getRuntime().availableProcessors())
                                 .put("requested_threads", selectedCpuThreadCount())
                                 .put("generation_threads_requested", _uiState.value.generationThreads)
+                                .put("predictor_threads_requested", _uiState.value.predictorThreads)
+                                .put("predictor_options", org.json.JSONArray(_uiState.value.predictorFusions.toList().sorted()))
                                 .put("decoder_threads_requested", _uiState.value.decoderThreads)
                                 .put("native_threads", native.getCpuThreads())
                                 .put("backend", native.getActiveBackendName() ?: "unknown")
@@ -2074,6 +2082,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val threads = selectedCpuThreadCount()
         native.setCpuThreads(threads)
         android.system.Os.setenv("VOICESTUDIO_GENERATION_THREADS", _uiState.value.generationThreads.toString(), true)
+        android.system.Os.setenv("VOICESTUDIO_PREDICTOR_THREADS", _uiState.value.predictorThreads.toString(), true)
+        for (key in listOf("CPU_QKV", "CPU_FFN", "GRAPH_REUSE", "CPU_VIEW_ELISION", "NUMERIC_AUDIT")) {
+            android.system.Os.setenv("VOICESTUDIO_PREDICTOR_" + key,
+                if (key in _uiState.value.predictorFusions) "1" else "0", true)
+        }
         android.system.Os.setenv("VOICESTUDIO_DECODER_THREADS", _uiState.value.decoderThreads.toString(), true)
         if (!_uiState.value.loaded) {
             for (key in listOf("QKV", "FFN", "SOFTMAX")) {
@@ -2975,13 +2988,18 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                     Text(if (advanced) "Hide advanced diagnostics" else "Show advanced diagnostics")
                 }
                 if (advanced) {
-        Text("A2.20 experimental Predictor optimizations")
-        for (key in listOf("QKV", "FFN", "SOFTMAX")) {
+        Text("A2.30.4 experimental Predictor optimizations")
+        OutlinedButton(
+            onClick = { viewModel.updatePredictorThreads((state.predictorThreads + 1) % 9) },
+            enabled = !state.busy && !state.downloading,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Predictor Threads: " + if (state.predictorThreads == 0) "Auto" else state.predictorThreads.toString()) }
+        for (key in listOf("QKV", "FFN", "SOFTMAX", "CPU_QKV", "CPU_FFN", "GRAPH_REUSE", "CPU_VIEW_ELISION", "NUMERIC_AUDIT")) {
             OutlinedButton(
                 onClick = { viewModel.togglePredictorFusion(key) },
                 enabled = !state.busy && !state.downloading,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Fused $key: " + if (key in state.predictorFusions) "ON" else "OFF") }
+            ) { Text("$key: " + if (key in state.predictorFusions) "ON" else "OFF") }
         }
         Text("Changing an option unloads the model. Load again before generating.")
         OutlinedButton(

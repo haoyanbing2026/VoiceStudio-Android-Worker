@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <utility>
+#include <cstdint>
 #include <vector>
 
 #include <cstdlib>
@@ -66,6 +67,37 @@ struct PredictorPerf {
 };
 thread_local PredictorPerf predictor_perf;
 thread_local unsigned fusion_counts[3][2]{};
+// Exact bitwise fingerprint of raw logits, before sampling modifies them.
+// Optional to avoid measurement overhead during production.
+struct PredictorNumericAudit {
+    uint64_t logits_hash = UINT64_C(14695981039346656037);
+    uint64_t token_hash = UINT64_C(14695981039346656037);
+    uint64_t groups = 0, values = 0, tokens = 0;
+    bool enabled = false;
+    static void mix(uint64_t & hash, uint32_t word) {
+        for (unsigned i = 0; i < 4; ++i) {
+            hash ^= (word >> (8 * i)) & 255u;
+            hash *= UINT64_C(1099511628211);
+        }
+    }
+    void record(const std::vector<float> & data) {
+        if (!enabled) return;
+        ++groups;
+        values += data.size();
+        for (float x : data) {
+            uint32_t bits;
+            static_assert(sizeof(bits) == sizeof(x), "FP32 required");
+            std::memcpy(&bits, &x, sizeof(bits));
+            mix(logits_hash, bits);
+        }
+    }
+    void token(int32_t x) {
+        if (!enabled) return;
+        mix(token_hash, static_cast<uint32_t>(x));
+        ++tokens;
+    }
+};
+thread_local PredictorNumericAudit predictor_numeric_audit;
 void vs_gpu_stage(const char * stage) {
     if (std::strncmp(stage, "code_pred", 9) == 0) {
         const char * p = std::strchr(stage, ' ');
@@ -96,7 +128,13 @@ void vs_gpu_stage(const char * stage) {
 
 namespace qwen3_tts {
 void a220_fusion_graph_count(int kind, bool fused) { ++fusion_counts[kind][fused ? 1 : 0]; }
-void a219_predictor_perf_reset() { predictor_perf = {}; for (auto & c : fusion_counts) { c[0] = c[1] = 0; } }
+void a219_predictor_perf_reset() {
+    predictor_perf = {};
+    for (auto & c : fusion_counts) { c[0] = c[1] = 0; }
+    predictor_numeric_audit = {};
+    const char * enabled = std::getenv("VOICESTUDIO_PREDICTOR_NUMERIC_AUDIT");
+    predictor_numeric_audit.enabled = enabled && std::strcmp(enabled, "1") == 0;
+}
 void a219_predictor_perf_flush() {
     const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
     if (!path) return;
@@ -106,6 +144,13 @@ void a219_predictor_perf_flush() {
             predictor_perf.count[0], predictor_perf.count[1], predictor_perf.count[2], predictor_perf.count[3], predictor_perf.active);
         std::fprintf(f, "A220_FUSION_GRAPH qkv_fused=%u qkv_original=%u ffn_fused=%u ffn_original=%u softmax_fused=%u softmax_original=%u\n",
             fusion_counts[0][1], fusion_counts[0][0], fusion_counts[1][1], fusion_counts[1][0], fusion_counts[2][1], fusion_counts[2][0]);
+        const auto & n = predictor_numeric_audit;
+        if (n.enabled) {
+            std::fprintf(f, "A2304_PREDICTOR_NUMERIC groups=%llu values=%llu tokens=%llu logits_hash=%016llx token_hash=%016llx\n",
+                (unsigned long long)n.groups, (unsigned long long)n.values,
+                (unsigned long long)n.tokens, (unsigned long long)n.logits_hash,
+                (unsigned long long)n.token_hash);
+        }
         std::fclose(f);
     }
 }
@@ -688,8 +733,10 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 return false;
             }
         }
+        predictor_numeric_audit.record(logits_data);
         probe_values("raw_logits", 0+1, logits_data.data(), logits_data.size(), -1);
         output[0] = sample_or_argmax(logits_data.data(), cfg.code_pred_vocab_size);
+        predictor_numeric_audit.token(output[0]);
         if (predictor_probe) {
             if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                 if (FILE * f = std::fopen(path, "a")) {
@@ -875,8 +922,10 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
                 return false;
             }
         }
+        predictor_numeric_audit.record(logits_data);
         probe_values("raw_logits", step+1, logits_data.data(), logits_data.size(), -1);
         output[step] = sample_or_argmax(logits_data.data(), cfg.code_pred_vocab_size);
+        predictor_numeric_audit.token(output[step]);
         if (predictor_probe) {
             if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                 if (FILE * f = std::fopen(path, "a")) {
