@@ -815,7 +815,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             if (benchmark) stageFile.appendText("\nA221_ENV_BEGIN ${decoderEnvironmentSnapshot()}\n")
                             val decodeStart = SystemClock.elapsedRealtime()
-                            val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: error("Codec decode failed; see stage log")
+                            val audio = native.recoverCodec(path, tokenizer.absolutePath) ?: run {
+                                val detail = runCatching {
+                                    val lines = stageFile.readLines()
+                                    lines.lastOrNull { it.startsWith("A223_JNI_RECOVERY EXCEPTION ") || it.startsWith("A223_GRAPH_EXCEPTION ") }
+                                        ?: lines.lastOrNull { it.contains("GRAPH_COMPUTE_FAILED") }
+                                        ?: lines.lastOrNull { it.startsWith("GGML_LOG ") && it.contains("error", ignoreCase = true) }
+                                }.getOrNull()
+                                error(detail?.take(240) ?: "Codec decode failed; see stage log")
+                            }
                             stageFile.appendText("\nTEST_AUDIO_RETURNED samples=${audio.size}\n")
                             require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
                             if (markWeights) {
