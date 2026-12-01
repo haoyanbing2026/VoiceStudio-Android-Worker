@@ -1835,6 +1835,19 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         for (int i = 0; f_ok && i < ggml_graph_n_nodes(gf4); ++i)
                                             f_ok = ggml_backend_sched_get_tensor_backend(fr.sched, ggml_graph_node(gf4, i)) == state.backend;
                                         decoder_stage(f_ok ? "A2817_F_GPU_BINDING_OK" : "A2817_F_GPU_BINDING_FAILED", n_frames);
+                                        if (f_ok) {
+                                            memory_checkpoint("F_after_alloc");
+                                            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                                if (FILE * f = std::fopen(path, "a")) {
+                                                    for (int i=0; i<ggml_graph_n_nodes(gf4); ++i) {
+                                                        auto * t=ggml_graph_node(gf4,i);
+                                                        if (ggml_nbytes(t) >= 16ULL*1024*1024)
+                                                            std::fprintf(f,"A2302_F_LARGE_TENSOR index=%d op=%s name=%s bytes=%zu view=%d\n",i,ggml_op_name(t->op),t->name,ggml_nbytes(t),t->view_src!=nullptr);
+                                                    }
+                                                    std::fclose(f);
+                                                }
+                                            }
+                                        }
                                         for (int i = 0; f_ok && i < ggml_graph_n_nodes(gf4); ++i) {
                                             auto * node = ggml_graph_node(gf4, i);
                                             if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
@@ -1851,6 +1864,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                 if (f_ok) concat_oracle(node,"F",i);
                 if (f_ok) im2col_oracle(node,"F",i);
                             if (f_ok) decoder_stage("A2817_F_NODE_HEALTH_OK", i);
+                            if (f_ok && (i % 16 == 15 || i+1 == ggml_graph_n_nodes(gf4))) memory_checkpoint("F_compute");
                                         }
                                         f_ok = f_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
                                             out->ne[0] == (int64_t)n_frames * 1920 && out->ne[1] == model.dec_blocks[3].conv_t_w->ne[1] &&
