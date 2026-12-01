@@ -83,6 +83,32 @@ def identity(attempt):
     return out
 
 
+def performance(attempt):
+    stages = attempt.get("transformer_stages_ms", {})
+    perf = attempt.get("performance", {})
+    def positive(source, key):
+        value = source.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("invalid timing: " + key)
+        return value
+    return {
+        "predictor_ms": positive(stages, "code_predictor"),
+        "generation_ms": positive(perf, "generation_ms"),
+        "native_wall_ms": positive(perf, "native_wall_ms"),
+        "audio_seconds": positive(perf, "audio_seconds"),
+    }
+
+
+def performance_compare(a, b):
+    pa, pb = performance(a), performance(b)
+    if pa["audio_seconds"] != pb["audio_seconds"]:
+        raise ValueError("audio duration differs")
+    return {key: {"baseline_ms": pa[key], "candidate_ms": pb[key],
+                  "speedup": pa[key] / pb[key],
+                  "reduction_pct": 100 * (1 - pb[key] / pa[key])}
+            for key in ("predictor_ms", "generation_ms", "native_wall_ms")}
+
+
 def compare(a, b):
     return {"exact_match": a == b, "token_match": a["tokens"] == b["tokens"] and a["token_hash"] == b["token_hash"],
             "logits_match": a["groups"] == b["groups"] and a["values"] == b["values"] and a["logits_hash"] == b["logits_hash"]}
@@ -110,6 +136,14 @@ class Tests(unittest.TestCase):
         for bad in (dict(a, seed=-1), dict(a, audit_model_hashes={}), dict(a, reference_sha256="")):
             with self.assertRaises(ValueError):
                 identity(bad)
+    def test_performance(self):
+        a = {"transformer_stages_ms": {"code_predictor": 100},
+             "performance": {"generation_ms": 200, "native_wall_ms": 400, "audio_seconds": 5}}
+        b = {"transformer_stages_ms": {"code_predictor": 50},
+             "performance": {"generation_ms": 150, "native_wall_ms": 350, "audio_seconds": 5}}
+        self.assertEqual(performance_compare(a, b)["predictor_ms"]["speedup"], 2)
+        with self.assertRaises(ValueError):
+            performance_compare(a, {})
     def test_difference(self):
         a = parse_trace(self.good)
         b = parse_trace(self.good.replace("0123456789abcdef", "1123456789abcdef"))
@@ -135,6 +169,8 @@ def main():
         if changed:
             raise ValueError("comparison identity differs: " + ", ".join(changed))
         result = compare(a, b)
+        if result["exact_match"]:
+            result["performance"] = performance_compare(aa, bb)
         print(json.dumps(result, indent=2))
         return 0 if result["exact_match"] else 1
     except (ValueError, OSError, TypeError) as exc:
