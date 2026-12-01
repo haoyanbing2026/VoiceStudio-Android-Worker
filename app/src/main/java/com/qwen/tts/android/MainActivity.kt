@@ -1649,11 +1649,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     saveIclAudit(audit)
                                     android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", checkpoint.absolutePath + ".stages", true)
                                 }
+                                // Hybrid keeps the existing generation backend; only the decoder is staged.
+                                val stagedGpu = request.selectedBackendId == "hybrid"
+                                val decoderPolicy = mapOf(
+                                    "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
+                                    "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
+                                    "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
+                                    "VOICESTUDIO_DECODER_PROFILE" to "1",
+                                    "VOICESTUDIO_DECODER_DEEP_AUDIT" to "0",
+                                    "VOICESTUDIO_DECODER_SKIP_LATENT_COPY" to "0",
+                                    "VOICESTUDIO_DECODER_CPU_OP" to "",
+                                    "VOICESTUDIO_DECODER_PREFIX_ONLY" to "0",
+                                    "VOICESTUDIO_DEC0_CONCAT_PAD" to "0",
+                                    "VOICESTUDIO_DEC0_CHUNK" to "0",
+                                )
+                                val previousPolicy = decoderPolicy.keys.associateWith { android.system.Os.getenv(it) }
                                 val outcome = try {
+                                    audit.put("decoder_policy", if (stagedGpu) "staged_gpu_fast" else "legacy")
+                                    saveIclAudit(audit)
+                                    if (stagedGpu) {
+                                        decoderPolicy.forEach { (key, value) -> android.system.Os.setenv(key, value, true) }
+                                    }
                                     native.synthesizeIcl(text, prompt.absolutePath, params)
                                 } finally {
-                                    android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
-                                    android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
+                                    try {
+                                        if (stagedGpu) previousPolicy.forEach { (key, value) ->
+                                            if (value == null) android.system.Os.unsetenv(key)
+                                            else android.system.Os.setenv(key, value, true)
+                                        }
+                                    } finally {
+                                        android.system.Os.unsetenv("VOICESTUDIO_CODEC_CHECKPOINT")
+                                        android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
+                                    }
                                 }
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
