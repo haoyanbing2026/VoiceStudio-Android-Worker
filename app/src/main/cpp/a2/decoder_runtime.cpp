@@ -714,8 +714,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     latent->ne[3] == snapshot->ne[3] &&
                     output_b->op == GGML_OP_DUP) {
                     ggml_backend_sched_set_tensor_backend(state.sched, latent, state.backend);
-                    if (state.backend_cpu)
-                        ggml_backend_sched_set_tensor_backend(state.sched, output_b, state.backend_cpu);
+                    // A2.28.6: isolate GPU execution from cross-backend readback.
+                    ggml_backend_sched_set_tensor_backend(state.sched, output_b, state.backend);
                     decoder_stage("A274_GRAPH_B_ALLOC_BEGIN", n_frames);
                     if (ggml_backend_sched_alloc_graph(state.sched, graph_b) &&
                         latent->buffer &&
@@ -756,8 +756,24 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             decoder_stage("A285_HANDOFF_COPY_COMPLETE_UNVERIFIED", n_frames);
                             {
                         decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
+                        ggml_backend_sched_set_eval_callback(state.sched,
+                            [](ggml_tensor * node, bool ask, void *) -> bool {
+                                if (node->op == GGML_OP_NONE || node->op == GGML_OP_VIEW ||
+                                    node->op == GGML_OP_RESHAPE || node->op == GGML_OP_PERMUTE ||
+                                    node->op == GGML_OP_TRANSPOSE) return false;
+                                if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                    if (FILE * f = std::fopen(path, "a")) {
+                                        std::fprintf(f, "A286_GRAPH_B_NODE_%s name=%s op=%s bytes=%zu\n",
+                                            ask ? "BEGIN" : "END", node->name,
+                                            ggml_op_name(node->op), ggml_nbytes(node));
+                                        std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                    }
+                                }
+                                return true;
+                            }, nullptr);
                         const ggml_status status =
                             ggml_backend_sched_graph_compute(state.sched, graph_b);
+                        ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
                         if (status == GGML_STATUS_SUCCESS) {
                             ggml_backend_sched_synchronize(state.sched);
                             decoder_stage("A274_GRAPH_B_COMPUTE_COMPLETE", n_frames);
@@ -771,6 +787,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             if (shape_ok) {
                                 const size_t count = (size_t)ggml_nelements(output_b);
                                 std::vector<float> features(count);
+                                decoder_stage("A286_GRAPH_B_READBACK_BEGIN", n_frames);
                                 ggml_backend_tensor_get(output_b, features.data(), 0,
                                     count * sizeof(float));
                                 size_t nonfinite = 0;
