@@ -657,7 +657,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 const bool projection_probe = t->op == GGML_OP_MUL_MAT &&
                     t->src[0] && t->src[1] && t->src[0]->ne[2]==1 && t->src[1]->ne[2]==1 &&
                     t->src[0]->ne[3]==1 && t->src[1]->ne[3]==1;
-                if (!boundary && !fine && !projection_probe) continue;
+                const bool attention_probe = t->op == GGML_OP_SOFT_MAX || t->op == GGML_OP_ROPE;
+                if (!boundary && !fine && !projection_probe && !attention_probe) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -788,6 +789,29 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                 }
                 if (projection_probe) matmul_oracle(t,"A",i);
+                if (attention_probe && profile.path) {
+                    size_t tested=0,bad=0; double maxerr=0;
+                    const bool soft=t->op==GGML_OP_SOFT_MAX;
+                    if(t->type==GGML_TYPE_F32 && ggml_is_contiguous(t) && t->ne[0]>0 && t->ne[0]<=65536) {
+                        size_t width=t->ne[0], rows=ggml_nelements(t)/width;
+                        std::vector<float> values(width);
+                        for(size_t row=0;row<rows;row+=std::max<size_t>(1,rows/16)) {
+                            ggml_backend_tensor_get(t,values.data(),row*width*sizeof(float),width*sizeof(float));
+                            double sum=0;
+                            for(float v:values) {
+                                if(!std::isfinite(v) || (soft && (v<0 || v>1.00001f))) ++bad;
+                                sum+=v;
+                            }
+                            if(soft) maxerr=std::max(maxerr,std::abs(sum-1.0));
+                            ++tested;
+                        }
+                    }
+                    if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2820_ATTENTION_CHECK index=%d op=%s status=%s rows=%zu bad=%zu max_row_sum_error=%.9g\n",i,ggml_op_name(t->op),!tested?"UNAVAILABLE":bad||(soft&&maxerr>0.001)?"FAIL":"PASS",tested,bad,maxerr);
+                        std::fclose(f);
+                    }
+                }
+
 
                 if (!std::strcmp(t->name, "a289_upsample_0")) {
                     fine = true;
