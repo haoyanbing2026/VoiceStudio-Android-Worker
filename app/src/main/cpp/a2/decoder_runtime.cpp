@@ -604,6 +604,26 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         return false;
     }
 
+    if (const char * stage = std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY");
+        stage && std::strcmp(stage, "1") == 0) {
+        samples.clear();
+        const bool valid = audio_tensor->type == GGML_TYPE_F32 &&
+            ggml_is_contiguous(audio_tensor) && audio_tensor->buffer &&
+            audio_tensor->ne[0] == (int64_t)n_frames * 4 &&
+            audio_tensor->ne[1] == cfg.latent_dim &&
+            audio_tensor->ne[2] == 1 && audio_tensor->ne[3] == 1;
+        if (valid) {
+            ggml_backend_sched_synchronize(state.sched);
+            decoder_stage("A273_GRAPH_A_OUTPUT_BYTES", static_cast<int>(ggml_nbytes(audio_tensor)));
+        }
+        ggml_backend_sched_reset(state.sched);
+        decoder_internal::ops::release_cached_decode_graph(*this);
+        decoder_stage(valid ? "A273_GRAPH_A_COMPLETE" : "A273_GRAPH_A_INVALID", n_frames);
+        error_msg = valid ? "Upsample graph diagnostic complete; no audio generated" :
+                            "Upsample graph output layout invalid";
+        return false;
+    }
+
     if (const char * prefix = std::getenv("VOICESTUDIO_DECODER_PREFIX_ONLY");
         prefix && std::strcmp(prefix, "1") == 0) {
         decoder_stage("A254_PREFIX_COMPUTE_COMPLETE", n_frames);
