@@ -3,16 +3,20 @@
 #include "ggml.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 static void vs_ggml_log(enum ggml_log_level level, const char * message, void *) {
     if (!message) return;
     std::fputs(message, stderr);
-    if (level != GGML_LOG_LEVEL_ERROR && level != GGML_LOG_LEVEL_WARN) return;
+    // Preserve the upstream device capability banner even at DEBUG level.
+    const bool vk_capability = std::strstr(message, "ggml_vulkan:") &&
+        std::strstr(message, "matrix cores:");
+    if (!vk_capability && level != GGML_LOG_LEVEL_ERROR && level != GGML_LOG_LEVEL_WARN) return;
     const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE");
     if (!path) return;
     FILE * f = std::fopen(path, "a");
     if (!f) return;
-    std::fprintf(f, "GGML_LOG %s\n", message);
+    std::fprintf(f, "%s %s\n", vk_capability ? "A253_VULKAN_CAPABILITY" : "GGML_LOG", message);
     std::fflush(f);
     fsync(fileno(f));
     std::fclose(f);
