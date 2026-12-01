@@ -339,6 +339,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     for (int i = 0; i < cfg.n_pre_tfm_layers; ++i) {
         cur = apply_pre_tfm_layer(ctx0, self, cur, model.pre_tfm_layers[i], n_frames, positions);
+        ggml_format_name(cur, "a2820_tfm_layer_%02d", i);
     }
 
     if (model.pre_tfm_norm_w) {
