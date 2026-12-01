@@ -701,6 +701,39 @@ bool decoder_internal::ops::upload_transconv_tensors(AudioTokenizerDecoder & sel
         const int64_t in_channels = src->ne[2];
         const int64_t n = kernel * out_channels * in_channels;
 
+        // Bound destination staging for the validated staged GPU path.
+        const char * staged = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+        if (staged && std::strcmp(staged,"1")==0 &&
+            ggml_is_contiguous(src) && ggml_is_contiguous(dst)) {
+            const size_t rows = (size_t) kernel * (size_t) out_channels;
+            const size_t cols = (size_t) in_channels;
+            const size_t elem = ggml_type_size(src->type);
+            const size_t tile_rows = std::max<size_t>(1, (1024*1024)/(cols*sizeof(float)));
+            std::vector<uint8_t> source(ggml_nbytes(src));
+            ggml_backend_tensor_get(src,source.data(),0,source.size());
+            std::vector<float> tile(std::min(tile_rows,rows)*cols);
+            for (size_t row=0; row<rows; row+=tile_rows) {
+                const size_t count=std::min(tile_rows,rows-row);
+                for (size_t rr=0; rr<count; ++rr)
+                    for (size_t ic=0; ic<cols; ++ic)
+                        tile[rr*cols+ic]=load_value(source.data(),src->type,ic*rows+row+rr);
+                const size_t bytes=count*cols*sizeof(float);
+                const auto * data=reinterpret_cast<const uint8_t *>(tile.data());
+                for(size_t pos=0;pos<bytes;pos+=64*1024) {
+                    const size_t len=std::min<size_t>(64*1024,bytes-pos);
+                    ggml_backend_tensor_set(dst,data+pos,row*cols*sizeof(float)+pos,len);
+                    ggml_backend_synchronize(self.impl_->state.backend);
+                }
+            }
+            if (const char * trace=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                if (FILE * f=std::fopen(trace,"a")) {
+                    std::fprintf(f,"A2303_TRANSPOSE_TILE name=%s source_bytes=%zu tile_bytes=%zu element_bytes=%zu\n",
+                        label,source.size(),tile.size()*sizeof(float),elem);
+                    std::fclose(f);
+                }
+            }
+            return true;
+        }
         std::vector<uint8_t> src_host(ggml_nbytes(src));
         std::vector<float> dst_host((size_t) n);
         ggml_backend_tensor_get(src, src_host.data(), 0, src_host.size());
