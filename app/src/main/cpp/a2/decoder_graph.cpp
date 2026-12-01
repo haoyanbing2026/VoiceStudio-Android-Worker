@@ -68,7 +68,54 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             (int64_t)n_frames * 4, cfg.decoder_dim, 1, 1);
         ggml_set_name(input, "a2814_dec1_input");
         ggml_set_input(input);
-        auto * cur = apply_decoder_block(ctx0, self, input, model.dec_blocks[0], 8, 0);
+        const auto & block = model.dec_blocks[0];
+        auto * cur = input;
+        if (block.snake_alpha && block.snake_beta)
+            cur = apply_snake(ctx0, cur, block.snake_alpha, block.snake_beta,
+                              block.snake_alpha_exp, block.snake_inv_beta_exp);
+        auto * x2 = ggml_reshape_2d(ctx0, cur, cur->ne[0], cur->ne[1]);
+        const int64_t channels = block.conv_t_w->ne[1];
+        const int kernel = block.conv_t_w->ne[0];
+        if (block.conv_t_w_perm) {
+            auto * xt = ggml_cont(ctx0, ggml_transpose(ctx0, x2));
+            auto * col = ggml_mul_mat(ctx0, block.conv_t_w_perm, xt);
+            x2 = ggml_col2im_1d(ctx0, col, 8, channels, 0);
+            if (kernel > 8) x2 = ggml_view_2d(ctx0, x2, x2->ne[0] - (kernel - 8), channels, x2->nb[1], 0);
+            if (block.conv_t_b) x2 = ggml_add(ctx0, x2, ggml_reshape_2d(ctx0, block.conv_t_b, 1, channels));
+            cur = ggml_reshape_3d(ctx0, x2, x2->ne[0], channels, 1);
+        } else {
+            x2 = ggml_conv_transpose_1d(ctx0, block.conv_t_w, x2, 8, 0, 1);
+            cur = ggml_reshape_3d(ctx0, x2, x2->ne[0], channels, 1);
+            const int pad = kernel - 8;
+            cur = ggml_cont(ctx0, ggml_view_3d(ctx0, cur, cur->ne[0] - 2 * pad, channels, 1, cur->nb[1], cur->nb[2], pad * cur->nb[0]));
+            if (block.conv_t_b) cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, block.conv_t_b, 1, channels, 1));
+        }
+        auto tiled_conv = [&](ggml_tensor * x, ggml_tensor * weight, int dilation) {
+            auto * w = as_f16_conv_weight(ctx0, weight);
+            auto * col = ggml_im2col(ctx0, w, x, 1, 0, 0, 0, dilation, 0, false, GGML_TYPE_F16);
+            auto * a = ggml_reshape_2d(ctx0, col, col->ne[0], col->ne[1] * col->ne[2]);
+            auto * b = ggml_reshape_2d(ctx0, w, w->ne[0] * w->ne[1], w->ne[2]);
+            ggml_tensor * joined = nullptr;
+            for (int64_t j = 0; j < b->ne[1]; j += 32) {
+                auto * part = ggml_view_2d(ctx0, b, b->ne[0], std::min<int64_t>(32, b->ne[1]-j), b->nb[1], j*b->nb[1]);
+                auto * mm = ggml_mul_mat(ctx0, a, part);
+                ggml_format_name(mm, "a2814_res_mm_%lld", (long long)j);
+                joined = joined ? ggml_concat(ctx0, joined, mm, 1) : mm;
+            }
+            return ggml_reshape_3d(ctx0, joined, col->ne[1], w->ne[2], col->ne[2]);
+        };
+        for (int i = 0; i < 3; ++i) {
+            const auto & res = block.res[i];
+            auto * residual = cur;
+            if (res.act1_alpha) cur = apply_snake(ctx0, cur, res.act1_alpha, res.act1_beta, res.act1_alpha_exp, res.act1_inv_beta_exp);
+            cur = ggml_pad_ext(ctx0, cur, 6 * res.dilation, 0, 0, 0, 0, 0, 0, 0);
+            cur = tiled_conv(cur, res.conv1_w, res.dilation);
+            if (res.conv1_b) cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, res.conv1_b, 1, res.conv1_w->ne[2], 1));
+            if (res.act2_alpha) cur = apply_snake(ctx0, cur, res.act2_alpha, res.act2_beta, res.act2_alpha_exp, res.act2_inv_beta_exp);
+            cur = tiled_conv(cur, res.conv2_w, 1);
+            if (res.conv2_b) cur = ggml_add(ctx0, cur, ggml_reshape_3d(ctx0, res.conv2_b, 1, res.conv2_w->ne[2], 1));
+            cur = ggml_add(ctx0, residual, cur);
+        }
         auto * output = ggml_dup(ctx0, cur);
         ggml_set_name(output, "a2814_dec1_output");
         ggml_set_output(output);
