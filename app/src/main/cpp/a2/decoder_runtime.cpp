@@ -826,9 +826,9 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 }
                 if(vq_lookup_probe) decoder_stage("A2823_NATIVE_COMMIT_" VS_BUILD_COMMIT, i);
                 if(vq_lookup_probe) decoder_stage("A2823_NATIVE_VQ_IDS_PATH", i);
-                if(vq_add_probe) decoder_stage("A2823_NATIVE_VQ_ADD_SNAPSHOT_PATH", i);
+                if(deep_audit && vq_add_probe) decoder_stage("A2823_NATIVE_VQ_ADD_SNAPSHOT_PATH", i);
                 std::vector<float> vq_add_expected;
-                if(vq_add_probe && begin==i) {
+                if(deep_audit && vq_add_probe && begin==i) {
                     auto * x=t->src[0]; auto * y=t->src[1];
                     if(x && y && x->type==GGML_TYPE_F32 && y->type==GGML_TYPE_F32 &&
                        t->type==GGML_TYPE_F32 && ggml_is_contiguous(x) && ggml_is_contiguous(y) &&
@@ -893,11 +893,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     decoder_stage("A2824_VQ_NUMERIC_GATE_PASS", i);
                 }
                 // Capture VQ before the scheduler can reuse its storage.
-                if (!std::strcmp(t->name,"vq_output") && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
+                if (deep_audit && !std::strcmp(t->name,"vq_output") && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
                     vq_reference_input.resize((size_t)ggml_nelements(t));
                     ggml_backend_tensor_get(t,vq_reference_input.data(),0,vq_reference_input.size()*sizeof(float));
                 }
-                if (!std::strcmp(t->name,"pre_conv_output")) {
+                if (deep_audit && !std::strcmp(t->name,"pre_conv_output")) {
                     auto * w=model.pre_conv_w; auto * bias=model.pre_conv_b;
                     const size_t nt=n_frames, co=t->ne[1];
                     bool valid=w && nt && co && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t) &&
@@ -954,7 +954,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     } else decoder_stage("A2820_POSITION_CHECK_UNAVAILABLE",n_frames);
                 }
                 // A2.28.19: inspect live boundary values before the next slice.
-                if (boundary && t->buffer && ggml_is_contiguous(t) && t->type == GGML_TYPE_F32) {
+                if (deep_audit && boundary && t->buffer && ggml_is_contiguous(t) && t->type == GGML_TYPE_F32) {
                     const size_t n = (size_t)ggml_nelements(t);
                     std::vector<float> block(16384);
                     double energy=0, sum=0, peak=0;
@@ -1005,7 +1005,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     }
                     decoder_stage("A2824_VQ_LOOKUP_GATE_PASS", i);
                 }
-                if(vq_add_probe && profile.path) {
+                if(deep_audit && vq_add_probe && profile.path) {
                     size_t bad=0; double e2=0,r2=0;
                     if(!vq_add_expected.empty()) {
                         std::vector<float> actual(vq_add_expected.size());
@@ -1022,7 +1022,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fclose(f);
                     }
                 }
-                if(vq_add_probe) {
+                if(deep_audit && vq_add_probe) {
                     auto * a=t->src[0]; auto * b=t->src[1];
                     size_t tested=0,bad=0; double e2=0,r2=0;
                     if(a && b && a->type==GGML_TYPE_F32 && b->type==GGML_TYPE_F32 &&
