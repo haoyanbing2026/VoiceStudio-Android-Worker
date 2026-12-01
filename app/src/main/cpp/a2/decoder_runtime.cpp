@@ -657,6 +657,28 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 decoder_stage("A289_SLICE_COMPUTE_END", i);
                 if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
                 decoder_stage("A289_SLICE_HEALTH_OK", i);
+                // A2.28.19: inspect live boundary values before the next slice.
+                if (boundary && t->buffer && ggml_is_contiguous(t) && t->type == GGML_TYPE_F32) {
+                    const size_t n = (size_t)ggml_nelements(t);
+                    std::vector<float> block(16384);
+                    double energy=0, sum=0, peak=0;
+                    size_t bad=0;
+                    for(size_t off=0;off<n;off+=block.size()) {
+                        size_t len=std::min(block.size(),n-off);
+                        ggml_backend_tensor_get(t,block.data(),off*sizeof(float),len*sizeof(float));
+                        for(size_t j=0;j<len;++j) {
+                            double v=block[j];
+                            if(!std::isfinite(v)) {++bad; continue;}
+                            energy+=v*v; sum+=v; peak=std::max(peak,std::abs(v));
+                        }
+                    }
+                    if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2819_A_BOUNDARY name=%s index=%d count=%zu bad=%zu mean=%.9g rms=%.9g peak=%.9g\n",t->name,i,n,bad,sum/std::max<size_t>(1,n-bad),std::sqrt(energy/std::max<size_t>(1,n-bad)),peak);
+                        std::fclose(f);
+                    }
+                }
+                if (fine) matmul_oracle(t,"A",i);
+
                 if (!std::strcmp(t->name, "a289_upsample_0")) {
                     fine = true;
                     decoder_stage("A2810_FINE_BEGIN", i + 1);
@@ -1049,7 +1071,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             if (!health_probe()) {
                                 bound = false; break;
                             }
-if (bound && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C",i);
+if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C",i);
                                                         decoder_stage("A2814_C_NODE_HEALTH_OK", i);
                         }
                         if (bound && out && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
@@ -1109,7 +1131,7 @@ if (bound && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node-
                                     auto view = ggml_graph_view(gd, i, i+1);
                                     d_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
                                     if (d_ok) { ggml_backend_synchronize(state.backend); d_ok = health_probe(); }
-                                    if (d_ok && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
+                                    if (d_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
                             if (d_ok) decoder_stage("A2815_D_NODE_HEALTH_OK", i);
                                 }
                                 d_ok = d_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
@@ -1174,7 +1196,7 @@ if (bound && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node-
                                         auto view = ggml_graph_view(ge, i, i+1);
                                         e_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
                                         if (e_ok) { ggml_backend_synchronize(state.backend); e_ok = health_probe(); }
-                                        if (e_ok && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
+                                        if (e_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
                             if (e_ok) decoder_stage("A2816_E_NODE_HEALTH_OK", i);
                                     }
                                     e_ok = e_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
@@ -1239,7 +1261,7 @@ if (bound && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node-
                                             auto view = ggml_graph_view(gf4, i, i+1);
                                             f_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
                                             if (f_ok) { ggml_backend_synchronize(state.backend); f_ok = health_probe(); }
-                                            if (f_ok && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"F",i);
+                                            if (f_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"F",i);
                             if (f_ok) decoder_stage("A2817_F_NODE_HEALTH_OK", i);
                                         }
                                         f_ok = f_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
