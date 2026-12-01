@@ -1924,6 +1924,57 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         }
                                         return health_probe();
                                     };
+                                    auto final_scalar_gate = [&]() -> bool {
+                                                // A2.28.19: capture sparse source samples before evaluating
+                                                // the independent final head reference. No CPU audio fallback.
+                                                auto * w = model.dec6_conv_w;
+                                                auto * alpha = model.dec5_snake_alpha;
+                                                auto * beta = model.dec5_snake_beta;
+                                                const size_t t = (size_t)source->ne[0], ch = (size_t)source->ne[1];
+                                                if (w && alpha && beta && w->type == GGML_TYPE_F16 &&
+                                                    alpha->type == GGML_TYPE_F32 && beta->type == GGML_TYPE_F32 &&
+                                                    ggml_is_contiguous(w) && ggml_is_contiguous(alpha) && ggml_is_contiguous(beta) &&
+                                                    w->ne[0]==7 && w->ne[1]==(int64_t)ch && ggml_nelements(w)==(int64_t)(7*ch) &&
+                                                    ggml_nelements(alpha)==(int64_t)ch && ggml_nelements(beta)==(int64_t)ch &&
+                                                    t==samples.size() && (!model.dec6_conv_b || model.dec6_conv_b->type==GGML_TYPE_F32)) {
+                                                    std::vector<ggml_fp16_t> weights(7*ch);
+                                                    std::vector<float> a(ch), b(ch), row(t);
+                                                    ggml_backend_tensor_get(w,weights.data(),0,weights.size()*sizeof(ggml_fp16_t));
+                                                    ggml_backend_tensor_get(alpha,a.data(),0,ch*sizeof(float));
+                                                    ggml_backend_tensor_get(beta,b.data(),0,ch*sizeof(float));
+                                                    float bias=0;
+                                                    if(model.dec6_conv_b) ggml_backend_tensor_get(model.dec6_conv_b,&bias,0,sizeof(float));
+                                                    std::vector<size_t> positions;
+                                                    for(size_t p=0;p<t;p+=std::max<size_t>(1,t/64)) positions.push_back(p);
+                                                    for(size_t p=32768;p<t;p+=32768) for(size_t j=p-6;j<std::min(t,p+7);++j) positions.push_back(j);
+                                                    std::vector<double> refs(positions.size(),bias);
+                                                    for(size_t c=0;c<ch;++c) {
+                                                        ggml_backend_tensor_get(source,row.data(),c*t*sizeof(float),t*sizeof(float));
+                                                        for(size_t j=0;j<positions.size();++j) for(size_t k=0;k<7;++k) {
+                                                            if(positions[j]+k<6) continue;
+                                                            const float x=row[positions[j]+k-6];
+                                                            const float z=std::sin(std::exp(a[c])*x);
+                                                            const float y=x+z*z/(std::exp(b[c])+1e-9f);
+                                                            refs[j]+=(double)ggml_fp16_to_fp32(ggml_fp32_to_fp16(y))*ggml_fp16_to_fp32(weights[c*7+k]);
+                                                        }
+                                                    }
+                                                    double e2=0,r2=0,peak=0;
+                                                    for(size_t j=0;j<positions.size();++j) {
+                                                        double ref=std::tanh(refs[j]), delta=samples[positions[j]]-ref;
+                                                        e2+=delta*delta; r2+=ref*ref; peak=std::max(peak,std::abs(delta));
+                                                    }
+                                                    double rel=std::sqrt(e2/std::max(r2,1e-20));
+                                                    if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                                        if(FILE * f=std::fopen(path,"a")) {
+                                                            std::fprintf(f,"A2819_G_SCALAR_ORACLE status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\n",std::isfinite(rel)&&rel<=0.02&&peak<=0.002?"PASS":"FAIL",positions.size(),rel,peak);
+                                                            std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                                        }
+                                                    }
+                                                    return std::isfinite(rel)&&rel<=0.02&&peak<=0.002;
+                                                }
+                                                decoder_stage("A2819_G_SCALAR_ORACLE_UNAVAILABLE",n_frames);
+                                                return false;
+                                    };
                                     bool ok = false;
                                     // Opt-in until tiled output has passed independent numerical validation.
                                     const char * tiled = std::getenv("VOICESTUDIO_DECODER_FINAL_TILED");
@@ -1974,9 +2025,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         double energy=0;
                                         if(ok) for(float v:samples){if(!std::isfinite(v)||std::abs(v)>1.00001f){ok=false;break;}energy+=(double)v*v;}
                                         ok=ok&&std::isfinite(energy)&&energy>0;
-                                        // Keep the experimental path fail-closed until the shared scalar oracle is connected.
-                                        decoder_stage(ok?"A2301_G_TILE_NUMERIC_GATE_PENDING":"A2301_G_TILE_FAILED",n_frames);
-                                        ok=false;
+                                        if(ok) ok=final_scalar_gate();
+                                        decoder_stage(ok?"A2301_G_TILE_NUMERIC_GATE_PASS":"A2301_G_TILE_FAILED",n_frames);
                                     } else if (graph && gr.ctx && gr.sched && source) {
                                         auto * in = ggml_graph_get_tensor(graph, "a2818_final_input");
                                         auto * out = ggml_graph_get_tensor(graph, "a2818_final_audio");
@@ -2012,51 +2062,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                                     const size_t len = std::min<size_t>(65536, samples.size()-off);
                                                     timed_get(out, samples.data()+off, off*sizeof(float), len*sizeof(float));
                                                 }
-                                                // A2.28.19: capture sparse source samples before evaluating
-                                                // the independent final head reference. No CPU audio fallback.
-                                                auto * w = model.dec6_conv_w;
-                                                auto * alpha = model.dec5_snake_alpha;
-                                                auto * beta = model.dec5_snake_beta;
-                                                const size_t t = (size_t)source->ne[0], ch = (size_t)source->ne[1];
-                                                if (w && alpha && beta && w->type == GGML_TYPE_F16 &&
-                                                    alpha->type == GGML_TYPE_F32 && beta->type == GGML_TYPE_F32 &&
-                                                    ggml_is_contiguous(w) && ggml_is_contiguous(alpha) && ggml_is_contiguous(beta) &&
-                                                    w->ne[0]==7 && w->ne[1]==(int64_t)ch && ggml_nelements(w)==(int64_t)(7*ch) &&
-                                                    ggml_nelements(alpha)==(int64_t)ch && ggml_nelements(beta)==(int64_t)ch &&
-                                                    t==samples.size() && (!model.dec6_conv_b || model.dec6_conv_b->type==GGML_TYPE_F32)) {
-                                                    std::vector<ggml_fp16_t> weights(7*ch);
-                                                    std::vector<float> a(ch), b(ch), row(t);
-                                                    ggml_backend_tensor_get(w,weights.data(),0,weights.size()*sizeof(ggml_fp16_t));
-                                                    ggml_backend_tensor_get(alpha,a.data(),0,ch*sizeof(float));
-                                                    ggml_backend_tensor_get(beta,b.data(),0,ch*sizeof(float));
-                                                    float bias=0;
-                                                    if(model.dec6_conv_b) ggml_backend_tensor_get(model.dec6_conv_b,&bias,0,sizeof(float));
-                                                    std::vector<size_t> positions;
-                                                    for(size_t p=0;p<t;p+=std::max<size_t>(1,t/64)) positions.push_back(p);
-                                                    std::vector<double> refs(positions.size(),bias);
-                                                    for(size_t c=0;c<ch;++c) {
-                                                        ggml_backend_tensor_get(source,row.data(),c*t*sizeof(float),t*sizeof(float));
-                                                        for(size_t j=0;j<positions.size();++j) for(size_t k=0;k<7;++k) {
-                                                            if(positions[j]+k<6) continue;
-                                                            const float x=row[positions[j]+k-6];
-                                                            const float z=std::sin(std::exp(a[c])*x);
-                                                            const float y=x+z*z/(std::exp(b[c])+1e-9f);
-                                                            refs[j]+=(double)ggml_fp16_to_fp32(ggml_fp32_to_fp16(y))*ggml_fp16_to_fp32(weights[c*7+k]);
-                                                        }
-                                                    }
-                                                    double e2=0,r2=0,peak=0;
-                                                    for(size_t j=0;j<positions.size();++j) {
-                                                        double ref=std::tanh(refs[j]), delta=samples[positions[j]]-ref;
-                                                        e2+=delta*delta; r2+=ref*ref; peak=std::max(peak,std::abs(delta));
-                                                    }
-                                                    double rel=std::sqrt(e2/std::max(r2,1e-20));
-                                                    if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
-                                                        if(FILE * f=std::fopen(path,"a")) {
-                                                            std::fprintf(f,"A2819_G_SCALAR_ORACLE status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\n",std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",positions.size(),rel,peak);
-                                                            std::fflush(f); fsync(fileno(f)); std::fclose(f);
-                                                        }
-                                                    }
-                                                } else decoder_stage("A2819_G_SCALAR_ORACLE_UNAVAILABLE",n_frames);
+                                                if (!final_scalar_gate()) ok=false;
                                                 for (float v : samples) {
                                                     if (!std::isfinite(v) || std::abs(v)>1.00001f) { ok=false; break; }
                                                     energy += (double)v*v;
