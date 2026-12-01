@@ -1547,6 +1547,7 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         }
     } staged_guard{self.audio_decoder_, self.decoder_loaded_, staged_gpu_decode};
     int64_t t_decode_start = get_time_ms();
+#ifndef VOICESTUDIO_A2_FULL_REFERENCE_DECODE
     if (!self.decoder_loaded_) {
         int64_t t_decoder_load_start = get_time_ms();
         if (self.decoder_model_path_.empty()) {
@@ -1565,8 +1566,11 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         }
     }
 
+#endif
     std::vector<int32_t> decoder_codes;
+#ifndef VOICESTUDIO_A2_FULL_REFERENCE_DECODE
     const audio_decoder_config & decoder_cfg = self.audio_decoder_.get_config();
+#endif
     int32_t reference_context_frames = 0;
     if (reference_codes_ptr) {
 #ifdef VOICESTUDIO_A2_FULL_REFERENCE_DECODE
@@ -1633,6 +1637,26 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         };
         stage("CODEC_SAVED", decoder_frames);
     }
+#ifdef VOICESTUDIO_A2_FULL_REFERENCE_DECODE
+    if (!self.decoder_loaded_) {
+        int64_t t_decoder_load_start = get_time_ms();
+        if (self.decoder_model_path_.empty()) {
+            result.error_msg = "Internal error: missing vocoder model path";
+            return result;
+        }
+        if (!self.audio_decoder_.load_model(self.decoder_model_path_)) {
+            result.error_msg = "Failed to load vocoder: " + self.audio_decoder_.get_error();
+            return result;
+        }
+        self.decoder_loaded_ = true;
+        if (params.print_timing) {
+            fprintf(stderr, "  Vocoder lazy-loaded in %lld ms\n",
+                    (long long) (get_time_ms() - t_decoder_load_start));
+            sample_memory("synth/after-vocoder-load");
+        }
+    }
+
+#endif
     // A2.29.3: opt-in full-sequence path; existing AUTO policy stays unchanged otherwise.
     if (get_backend_preference() == backend_preference::auto_select && !staged_gpu_decode) {
         const char * checkpoint = std::getenv("VOICESTUDIO_CODEC_CHECKPOINT");
