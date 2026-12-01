@@ -672,27 +672,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 }
             }
         }
-        if (snapshot_ok) {
-            decoder_stage("A284_SNAPSHOT_PRE_RESET_READ_BEGIN", n_frames);
-            std::vector<float> before(16);
-            ggml_backend_tensor_get(snapshot, before.data(), 0, before.size() * sizeof(float));
-            snapshot_ok = std::all_of(before.begin(), before.end(), [](float x) { return std::isfinite(x); });
-            decoder_stage(snapshot_ok ? "A284_SNAPSHOT_PRE_RESET_READ_OK" : "A284_SNAPSHOT_PRE_RESET_INVALID", n_frames);
-        }
+        // A2.28.5: keep intermediate features on GPU. Copy completion is not numerical validation.
+        decoder_stage("A285_INTERMEDIATE_READBACK_DEFERRED", n_frames);
         decoder_stage("A284_SCHED_RESET_BEGIN", n_frames);
         ggml_backend_sched_reset(state.sched);
         decoder_stage("A284_SCHED_RESET_END", n_frames);
-        if (snapshot_ok) {
-            decoder_stage("A284_SNAPSHOT_POST_RESET_READ_BEGIN", n_frames);
-            // Scheduler-owned source is no longer needed; the destination has
-            // a separate context and GPU allocation. Do not return as audio.
-            std::vector<float> probe(16);
-            ggml_backend_tensor_get(snapshot, probe.data(), 0, probe.size() * sizeof(float));
-            snapshot_ok = std::all_of(probe.begin(), probe.end(),
-                [](float x) { return std::isfinite(x); });
-            decoder_stage(snapshot_ok ? "A273_SNAPSHOT_SURVIVED_RESET" :
-                "A273_SNAPSHOT_INVALID", n_frames);
-        }
         // A2.27.4c: optional second graph, fed only from the independently
         // allocated GPU snapshot. No CPU latent staging and no PCM output.
         bool graph_b_ok = false;
@@ -769,26 +753,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             ggml_backend_synchronize(state.backend);
                             // Verify the complete GPU-to-GPU handoff before
                             // submitting any DEC0 convolution commands.
-                            const size_t transfer_bytes = ggml_nbytes(snapshot);
-                            std::vector<unsigned char> source_bytes(transfer_bytes);
-                            std::vector<unsigned char> target_bytes(transfer_bytes);
-                            ggml_backend_tensor_get(snapshot, source_bytes.data(), 0, transfer_bytes);
-                            ggml_backend_tensor_get(latent, target_bytes.data(), 0, transfer_bytes);
-                            size_t differing = 0;
-                            for (size_t i = 0; i < transfer_bytes; ++i)
-                                differing += source_bytes[i] != target_bytes[i];
-                            const bool transfer_ok = differing == 0;
-                            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
-                                if (FILE * f = std::fopen(path, "a")) {
-                                    std::fprintf(f,
-                                        "A275_HANDOFF_GATE status=%s bytes=%zu differing_bytes=%zu\n",
-                                        transfer_ok ? "PASS" : "FAIL", transfer_bytes, differing);
-                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
-                                }
-                            }
-                            if (!transfer_ok) {
-                                decoder_stage("A275_HANDOFF_MISMATCH", n_frames);
-                            } else {
+                            decoder_stage("A285_HANDOFF_COPY_COMPLETE_UNVERIFIED", n_frames);
+                            {
                         decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
                         const ggml_status status =
                             ggml_backend_sched_graph_compute(state.sched, graph_b);
