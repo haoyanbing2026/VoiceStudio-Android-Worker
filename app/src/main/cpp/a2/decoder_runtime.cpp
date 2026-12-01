@@ -706,21 +706,41 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         ggml_backend_synchronize(state.backend);
         timing_log("sync",index,start);
     };
+    struct HealthProbeResources {
+        ggml_context * hc = nullptr;
+        ggml_tensor * hx = nullptr;
+        ggml_tensor * hy = nullptr;
+        ggml_cgraph * hg = nullptr;
+        ggml_backend_buffer_t hb = nullptr;
+        unsigned sequence = 0;
+        ~HealthProbeResources() { reset(); }
+        void reset() {
+            if (hb) ggml_backend_buffer_free(hb);
+            if (hc) ggml_free(hc);
+            hb=nullptr; hc=nullptr; hx=nullptr; hy=nullptr; hg=nullptr;
+        }
+    } probe;
     auto health_probe_impl = [&]() -> bool {
+        if (deep_audit) probe.reset();
+        if (!probe.hb) {
             decoder_stage("A288_HEALTH_ALLOC_BEGIN", n_frames);
             ggml_init_params hp = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
-            auto * hc = ggml_init(hp);
-            if (!hc) { error_msg = "GPU health context allocation failed"; return false; }
-            auto * hx = ggml_new_tensor_1d(hc, GGML_TYPE_F32, 64);
-            auto * hy = ggml_add(hc, hx, hx);
-            auto * hg = ggml_new_graph_custom(hc, 16, false);
-            ggml_build_forward_expand(hg, hy);
-            auto * hb = ggml_backend_alloc_ctx_tensors_from_buft(hc, ggml_backend_get_default_buffer_type(state.backend));
-            if (!hb) { ggml_free(hc); error_msg = "GPU health buffer allocation failed"; return false; }
+            probe.hc = ggml_init(hp);
+            if (!probe.hc) { error_msg = "GPU health context allocation failed"; return false; }
+            probe.hx = ggml_new_tensor_1d(probe.hc, GGML_TYPE_F32, 64);
+            probe.hy = ggml_add(probe.hc, probe.hx, probe.hx);
+            probe.hg = ggml_new_graph_custom(probe.hc, 16, false);
+            ggml_build_forward_expand(probe.hg, probe.hy);
+            probe.hb = ggml_backend_alloc_ctx_tensors_from_buft(probe.hc, ggml_backend_get_default_buffer_type(state.backend));
+            if (!probe.hb) { probe.reset(); error_msg = "GPU health buffer allocation failed"; return false; }
+            decoder_stage("A292_HEALTH_RESOURCE_CREATED", n_frames);
+        }
+        auto * hx=probe.hx; auto * hy=probe.hy; auto * hg=probe.hg;
             bool healthy = false;
             try {
                 float input[64], output[64];
-                std::fill_n(input, 64, 1.25f);
+                const float value = (++probe.sequence % 2) ? 1.25f : 2.0f;
+                std::fill_n(input, 64, value);
                 decoder_stage("A288_HEALTH_UPLOAD_BEGIN", n_frames);
                 ggml_backend_tensor_set(hx, input, 0, sizeof(input));
                 decoder_stage("A288_HEALTH_COMPUTE_BEGIN", n_frames);
@@ -729,19 +749,16 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 if (hs == GGML_STATUS_SUCCESS) {
                     decoder_stage("A288_HEALTH_READ_BEGIN", n_frames);
                     ggml_backend_tensor_get(hy, output, 0, sizeof(output));
-                    healthy = std::all_of(output, output + 64, [](float v){ return std::isfinite(v) && std::abs(v - 2.5f) < 0.0001f; });
+                    healthy = std::all_of(output, output + 64, [value](float v){ return std::isfinite(v) && std::abs(v - 2.0f*value) < 0.0001f; });
                     decoder_stage(healthy ? "A288_HEALTH_NUMERIC_OK" : "A288_HEALTH_NUMERIC_FAIL", n_frames);
                 }
             } catch (...) {
                 decoder_stage("A288_HEALTH_EXCEPTION", n_frames);
-                ggml_backend_buffer_free(hb);
-                ggml_free(hc);
+                probe.reset();
                 throw;
             }
-            ggml_backend_buffer_free(hb);
-            ggml_free(hc);
+            if (deep_audit || !healthy) probe.reset();
             return healthy;
-
     };
     auto health_probe = [&]() -> bool {
         const auto start=std::chrono::steady_clock::now();
