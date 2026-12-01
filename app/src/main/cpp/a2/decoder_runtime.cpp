@@ -1525,10 +1525,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     struct CResources {
                         ggml_backend_sched_t sched;
                         ggml_context * ctx;
-                        ~CResources() {
-                            if (sched) ggml_backend_sched_free(sched);
-                            if (ctx) ggml_free(ctx);
+                        void release() {
+                            if (sched) { ggml_backend_sched_free(sched); sched = nullptr; }
+                            if (ctx) { ggml_free(ctx); ctx = nullptr; }
                         }
+                        ~CResources() { release(); }
                     } resources{sc, cc};
                     bool bound = false;
                     if (gc && cc && sc && output_b) {
@@ -1661,6 +1662,19 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                         }
                         decoder_stage(d_ok ? "A2815_D_FEATURE_GATE_PASS" : "A2815_D_FEATURE_GATE_FAIL", n_frames);
                         if (d_ok) {
+                            auto * retained = ggml_graph_get_tensor(gd, "a2815_dec2_output");
+                            auto * retired = ggml_graph_get_tensor(gc, "a2814_dec1_output");
+                            if (retained && retired && retained->buffer && retired->buffer &&
+                                retained->buffer != retired->buffer && !retained->view_src) {
+                                ggml_backend_synchronize(state.backend);
+                                resources.release();
+                                decoder_stage("A294_RELEASE_PREVIOUS_AFTER_D", n_frames);
+                                d_ok = health_probe();
+                            } else {
+                                decoder_stage("A294_RELEASE_DEFERRED_AFTER_D", n_frames);
+                            }
+                        }
+                        if (d_ok) {
                             struct Dec3Mode {
                                 std::string old;
                                 bool had = false;
@@ -1728,6 +1742,19 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 }
                             }
                             decoder_stage(e_ok ? "A2816_E_FEATURE_GATE_PASS" : "A2816_E_FEATURE_GATE_FAIL", n_frames);
+                        if (e_ok) {
+                            auto * retained = ggml_graph_get_tensor(ge, "a2816_dec3_output");
+                            auto * retired = ggml_graph_get_tensor(gd, "a2815_dec2_output");
+                            if (retained && retired && retained->buffer && retired->buffer &&
+                                retained->buffer != retired->buffer && !retained->view_src) {
+                                ggml_backend_synchronize(state.backend);
+                                dr.release();
+                                decoder_stage("A294_RELEASE_PREVIOUS_AFTER_E", n_frames);
+                                e_ok = health_probe();
+                            } else {
+                                decoder_stage("A294_RELEASE_DEFERRED_AFTER_E", n_frames);
+                            }
+                        }
                             if (e_ok) {
                                 struct Dec4Mode {
                                     std::string old;
@@ -1796,6 +1823,19 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     }
                                 }
                                 decoder_stage(f_ok ? "A2817_F_FEATURE_GATE_PASS" : "A2817_F_FEATURE_GATE_FAIL", n_frames);
+                        if (f_ok) {
+                            auto * retained = ggml_graph_get_tensor(gf4, "a2817_dec4_output");
+                            auto * retired = ggml_graph_get_tensor(ge, "a2816_dec3_output");
+                            if (retained && retired && retained->buffer && retired->buffer &&
+                                retained->buffer != retired->buffer && !retained->view_src) {
+                                ggml_backend_synchronize(state.backend);
+                                er.release();
+                                decoder_stage("A294_RELEASE_PREVIOUS_AFTER_F", n_frames);
+                                f_ok = health_probe();
+                            } else {
+                                decoder_stage("A294_RELEASE_DEFERRED_AFTER_F", n_frames);
+                            }
+                        }
                                 if (f_ok) {
                                     struct FinalMode {
                                         std::string old;
