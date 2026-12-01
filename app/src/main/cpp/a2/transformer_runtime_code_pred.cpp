@@ -386,18 +386,25 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         }
     }
     clear_code_pred_kv_cache();
-    // Masked cache slots must also contain finite values: NaN * 0 is NaN.
-    for (auto * cache : impl_->state.code_pred_cache.k_cache) {
-        const size_t bytes = ggml_nbytes(cache);
-        auto & zeros = predictor_scratch.zero_bytes;
-        if (zeros.size() < bytes) zeros.resize(bytes, uint8_t{0});
-        ggml_backend_tensor_set(cache, zeros.data(), 0, bytes);
-    }
-    for (auto * cache : impl_->state.code_pred_cache.v_cache) {
-        const size_t bytes = ggml_nbytes(cache);
-        auto & zeros = predictor_scratch.zero_bytes;
-        if (zeros.size() < bytes) zeros.resize(bytes, uint8_t{0});
-        ggml_backend_tensor_set(cache, zeros.data(), 0, bytes);
+    // CPU cache tensors share one dedicated buffer. Clear all slots, including masked ones.
+    auto & pred_cache = impl_->state.code_pred_cache;
+    if (ggml_backend_is_cpu(impl_->state.backend) && pred_cache.buffer &&
+        ggml_backend_buffer_is_host(pred_cache.buffer)) {
+        ggml_backend_buffer_clear(pred_cache.buffer, 0);
+    } else {
+        // Masked cache slots must also contain finite values: NaN * 0 is NaN.
+        for (auto * cache : impl_->state.code_pred_cache.k_cache) {
+            const size_t bytes = ggml_nbytes(cache);
+            auto & zeros = predictor_scratch.zero_bytes;
+            if (zeros.size() < bytes) zeros.resize(bytes, uint8_t{0});
+            ggml_backend_tensor_set(cache, zeros.data(), 0, bytes);
+        }
+        for (auto * cache : impl_->state.code_pred_cache.v_cache) {
+            const size_t bytes = ggml_nbytes(cache);
+            auto & zeros = predictor_scratch.zero_bytes;
+            if (zeros.size() < bytes) zeros.resize(bytes, uint8_t{0});
+            ggml_backend_tensor_set(cache, zeros.data(), 0, bytes);
+        }
     }
     if (hidden) {
         for (int i = 0; i < cfg.hidden_size; ++i) {
