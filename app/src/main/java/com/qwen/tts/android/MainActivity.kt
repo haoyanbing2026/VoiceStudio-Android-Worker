@@ -1682,6 +1682,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
                                     }
                                 }
+                                if (stagedGpu) {
+                                    val trace = File(checkpoint.absolutePath + ".stages")
+                                    val lines = if (trace.isFile) trace.readLines() else emptyList()
+                                    val lost = lines.any { it.contains("DeviceLost", true) || it.contains("VK_ERROR_DEVICE_LOST", true) } ||
+                                        outcome.errorMsg.orEmpty().contains("DeviceLost", true) ||
+                                        outcome.errorMsg.orEmpty().contains("VK_ERROR_DEVICE_LOST", true)
+                                    if (lost) nativeDeviceLost = true
+                                    val required = listOf("A2824_VQ_NUMERIC_GATE_PASS", "A275_GRAPH_B_FEATURE_GATE status=PASS",
+                                        "A2814_C_FEATURE_GATE_PASS", "A2815_D_FEATURE_GATE_PASS", "A2816_E_FEATURE_GATE_PASS",
+                                        "A2817_F_FEATURE_GATE_PASS", "A2818_G_AUDIO_GATE_PASS", "A2818_GPU_AUDIO_COMPLETE")
+                                    val missing = required.filterNot { marker -> lines.any { it.contains(marker) } }
+                                    val rebindCount = lines.count { it.contains("A2824_VQ_REBIND ") && it.contains("status=PASS") }
+                                    val lookupCount = lines.count { it.contains("A2824_VQ_LOOKUP_GATE_PASS") }
+                                    val numericCount = lines.count { it.contains("A2824_VQ_NUMERIC_GATE_PASS") }
+                                    val passed = !lost && missing.isEmpty() && rebindCount == 16 && lookupCount == 16 && numericCount == 2
+                                    audit.put("staged_gpu_gate", org.json.JSONObject()
+                                        .put("passed", passed).put("device_lost", lost)
+                                        .put("rebind_count", rebindCount).put("lookup_count", lookupCount)
+                                        .put("numeric_count", numericCount).put("missing", org.json.JSONArray(missing)))
+                                    saveIclAudit(audit)
+                                    check(!lost) { "Vulkan DeviceLost; restart app before further inference" }
+                                    if (outcome.success) check(passed) { "Staged GPU execution verification failed: " + missing.joinToString(",") }
+                                }
                                 journalInference("NATIVE_END success=${outcome.success} error=${outcome.errorMsg}")
                                 audit.put("native_wall_ms", SystemClock.elapsedRealtime() - nativeStart)
                                 audit.put("tokenize_ms", outcome.tokenizeMs)
