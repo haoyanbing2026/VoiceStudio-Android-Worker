@@ -834,24 +834,33 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             decoder_stage("A285_HANDOFF_COPY_COMPLETE_UNVERIFIED", n_frames);
                             {
                         decoder_stage("A274_GRAPH_B_COMPUTE_BEGIN", n_frames);
-                        ggml_backend_sched_set_eval_callback(graph_b_sched,
-                            [](ggml_tensor * node, bool ask, void *) -> bool {
-                                if (node->op == GGML_OP_NONE || node->op == GGML_OP_VIEW ||
-                                    node->op == GGML_OP_RESHAPE || node->op == GGML_OP_PERMUTE ||
-                                    node->op == GGML_OP_TRANSPOSE) return false;
-                                if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
-                                    if (FILE * f = std::fopen(path, "a")) {
-                                        std::fprintf(f, "A286_GRAPH_B_NODE_%s name=%s op=%s bytes=%zu\n",
-                                            ask ? "BEGIN" : "END", node->name,
-                                            ggml_op_name(node->op), ggml_nbytes(node));
-                                        std::fflush(f); fsync(fileno(f)); std::fclose(f);
-                                    }
+                        ggml_status status = GGML_STATUS_SUCCESS;
+                        const int nb = ggml_graph_n_nodes(graph_b);
+                        for (int i = 0; i < nb; ++i) {
+                            auto * node = ggml_graph_node(graph_b, i);
+                            if (ggml_backend_sched_get_tensor_backend(graph_b_sched, node) != state.backend) {
+                                status = GGML_STATUS_FAILED;
+                                decoder_stage("A2811_NON_GPU_NODE", i);
+                                break;
+                            }
+                            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                if (FILE * f = std::fopen(path, "a")) {
+                                    std::fprintf(f, "A2811_B_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
+                                    std::fflush(f); fsync(fileno(f)); std::fclose(f);
                                 }
-                                return true;
-                            }, nullptr);
-                        const ggml_status status =
-                            ggml_backend_sched_graph_compute(graph_b_sched, graph_b);
-                        ggml_backend_sched_set_eval_callback(graph_b_sched, nullptr, nullptr);
+                            }
+                            auto view = ggml_graph_view(graph_b, i, i + 1);
+                            status = ggml_backend_graph_compute(state.backend, &view);
+                            if (status != GGML_STATUS_SUCCESS) break;
+                            ggml_backend_synchronize(state.backend);
+                            decoder_stage("A2811_B_NODE_COMPUTE_END", i);
+                            if (!health_probe()) {
+                                status = GGML_STATUS_FAILED;
+                                decoder_stage("A2811_B_HEALTH_FAILED", i);
+                                break;
+                            }
+                            decoder_stage("A2811_B_NODE_HEALTH_OK", i);
+                        }
                         if (status == GGML_STATUS_SUCCESS) {
                             ggml_backend_sched_synchronize(graph_b_sched);
                             decoder_stage("A274_GRAPH_B_COMPUTE_COMPLETE", n_frames);
