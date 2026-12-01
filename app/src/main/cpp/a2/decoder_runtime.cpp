@@ -148,6 +148,18 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         decoder_stage("A274_DEC0_HANDOFF_REQUIRED", n_frames);
         return false;
     }
+    // A2.27.9: the two-stage handoff is valid only when graph A stops at
+    // Upsample. Never silently run the normal audio graph under this flag.
+    if (const char * handoff_mode = std::getenv("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+        handoff_mode && std::strcmp(handoff_mode, "1") == 0) {
+        const char * graph_a_mode = std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY");
+        if (!graph_a_mode || std::strcmp(graph_a_mode, "1") != 0) {
+            samples.clear();
+            error_msg = "Graph B handoff requires Upsample-only Graph A";
+            decoder_stage("A279_HANDOFF_CONFIGURATION_INVALID", n_frames);
+            return false;
+        }
+    }
     decoder_stage("GRAPH_BUILD_BEGIN", n_frames);
     if (!decoder_internal::ops::ensure_cached_decode_graph(*this, n_frames)) {
         return false;
