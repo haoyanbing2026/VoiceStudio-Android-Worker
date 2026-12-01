@@ -586,7 +586,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             t->type==GGML_TYPE_F16 && (x->type==GGML_TYPE_F32 || x->type==GGML_TYPE_F16) &&
             ggml_is_contiguous(t) && x->ne[3]==1 && t->ne[3]==1 &&
             t->ne[0]==w->ne[0]*x->ne[1] && t->ne[2]==x->ne[2]) {
-            const int64_t k=w->ne[0], width=t->ne[0], ow=t->ne[1];
+            const int64_t k=w->ne[0], ow=t->ne[1];
             for(int64_t n=0;n<t->ne[2];++n) for(int64_t j=0;j<ow;j+=std::max<int64_t>(1,ow/8))
                 for(int64_t c=0;c<x->ne[1];c+=std::max<int64_t>(1,x->ne[1]/8)) for(int64_t z=0;z<k;++z) {
                     int64_t pos=j*p[0]+z*p[4]-p[2];
@@ -1177,6 +1177,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 break;
                             }
                             decoder_stage("A2811_B_NODE_HEALTH_OK", i);
+                            im2col_oracle(node,"B",i);
+                            concat_oracle(node,"B",i);
                         }
                         if (status == GGML_STATUS_SUCCESS) {
                             ggml_backend_sched_synchronize(graph_b_sched);
