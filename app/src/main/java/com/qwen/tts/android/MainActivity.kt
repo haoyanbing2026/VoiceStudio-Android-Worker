@@ -710,6 +710,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun profileDecoderVulkan() = runCodecRecovery(true, false, true, true)
     fun benchmarkDecoderSkipCopy() = runCodecRecovery(true, false, true, false, "", true)
     fun benchmarkDecoderMarkWeights() = runCodecRecovery(true, false, true, markWeights = true)
+    fun benchmarkDecoderChunkedDec0() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true, chunkDec0 = true)
     fun benchmarkDecoderGpuStaged() = runCodecRecovery(true, false, true, deepProfile = true, markWeights = true)
 
     private fun decoderEnvironmentSnapshot(): String {
@@ -732,13 +733,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun runCodecRecovery(probe: Boolean, cpuProbe: Boolean = false,
-                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false) {
+                                 benchmark: Boolean = false, deepProfile: Boolean = false, cpuOp: String = "", skipCopy: Boolean = false, markWeights: Boolean = false, chunkDec0: Boolean = false) {
         if (_uiState.value.busy || _uiState.value.downloading) return
         if (nativeDeviceLost) {
             _uiState.update { it.copy(status = "Vulkan device lost; force stop and restart app", error = "Restart required before another decoder test") }
             return
         }
-        val testName = if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
+        val testName = if (chunkDec0) "GPU chunked DEC0" else if (markWeights && deepProfile) "GPU staged execution" else if (markWeights) "GPU weight placement" else if (cpuProbe) "CPU decoder" else if (probe) "Vulkan decoder" else "CPU recovery"
         _uiState.update { it.copy(decoderTestName = testName, decoderTestState = "RUNNING", decoderTestStage = "Validating", decoderTestElapsedMillis = 0, decoderTestMessage = "", decoderTestMetrics = "") }
         val testId = java.util.UUID.randomUUID().toString()
         val testDir = File(getApplication<Application>().filesDir, "decoder-tests")
@@ -808,6 +809,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         android.system.Os.setenv("VOICESTUDIO_DECODER_PROFILE", if (deepProfile) "1" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_CPU_OP", cpuOp, true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY", if (skipCopy) "1" else "0", true)
+                        android.system.Os.setenv("VOICESTUDIO_DEC0_CHUNK", if (chunkDec0) "128" else "0", true)
                         android.system.Os.setenv("VOICESTUDIO_DECODER_MARK_WEIGHTS", if (markWeights) "1" else "0", true)
                         stageFile.appendText("\nA222_DECODER_POLICY mark_weights=$markWeights\n")
                         stageFile.appendText("\nA221_DECODER_POLICY requested=${cpuOp.ifEmpty { "AUTO" }}\n")
@@ -830,6 +832,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             stageFile.appendText("\nTEST_AUDIO_RETURNED samples=${audio.size}\n")
                             require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
+                            if (chunkDec0) {
+                                check(stageFile.useLines { lines -> lines.any { it.startsWith("A224_DEC0_CHUNK applied=1 ") } }) { "DEC0 chunk policy was not applied" }
+                            }
                             if (markWeights) {
                                 val peak = audio.maxOf { kotlin.math.abs(it) }
                                 val rms = kotlin.math.sqrt(audio.sumOf { it.toDouble() * it.toDouble() } / audio.size)
@@ -843,7 +848,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             if (probe) {
                                 val tag = if (cpuProbe) "cpu" else "vulkan"
-                                val policy = if (benchmark) "bench-$tag-t${_uiState.value.decoderThreads}-${cpuOp.ifEmpty { "AUTO" }}-deep$deepProfile${if (skipCopy) "-skipcopy" else ""}${if (markWeights) "-markweights" else ""}" else tag
+                                val policy = if (benchmark) "bench-$tag-t${_uiState.value.decoderThreads}-${cpuOp.ifEmpty { "AUTO" }}-deep$deepProfile${if (skipCopy) "-skipcopy" else ""}${if (markWeights) "-markweights" else ""}${if (chunkDec0) "-dec0chunk128" else ""}" else tag
                                 val output = File(path + ".$policy.f32")
                                 val tmp = File(output.absolutePath + ".tmp")
                                 val bytes = java.nio.ByteBuffer.allocate(audio.size * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
@@ -889,6 +894,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_PROFILE")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_CPU_OP")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_SKIP_LATENT_COPY")
+                            android.system.Os.unsetenv("VOICESTUDIO_DEC0_CHUNK")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_MARK_WEIGHTS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_THREADS")
                             android.system.Os.unsetenv("VOICESTUDIO_DECODER_TRACE")
@@ -2750,6 +2756,8 @@ private fun SettingsScreen(viewModel: MainViewModel) {
                         }
                     }
                 }
+        OutlinedButton(onClick = viewModel::benchmarkDecoderChunkedDec0,
+            enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU chunked DEC0") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderGpuStaged,
             enabled = !state.busy && !state.downloading, modifier = Modifier.fillMaxWidth()) { Text("Experimental GPU staged execution") }
         OutlinedButton(onClick = viewModel::benchmarkDecoderMarkWeights,
