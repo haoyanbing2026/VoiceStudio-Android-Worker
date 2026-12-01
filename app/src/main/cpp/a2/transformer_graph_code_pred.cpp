@@ -18,9 +18,40 @@ void a220_fusion_graph_count(int kind, bool fused);
 // A2.30.4: CPU fusion is experimental and explicitly opt-in. The loader
 // must also have created compatible packed weights; existing layout guards
 // remain mandatory. Keep the validated CPU path as the default.
-static bool predictor_cpu_fusion_enabled() {
-    const char * value = std::getenv("VOICESTUDIO_PREDICTOR_CPU_FUSION");
+static bool predictor_cpu_fusion_enabled(const char * specific) {
+    // A specific setting overrides the legacy combined CPU experiment.
+    const char * value = std::getenv(specific);
+    if (!value) value = std::getenv("VOICESTUDIO_PREDICTOR_CPU_FUSION");
     return value && std::strcmp(value, "1") == 0;
+}
+
+static bool predictor_cpu_qkv_enabled() {
+    return predictor_cpu_fusion_enabled("VOICESTUDIO_PREDICTOR_CPU_QKV");
+}
+static bool predictor_cpu_ffn_enabled() {
+    return predictor_cpu_fusion_enabled("VOICESTUDIO_PREDICTOR_CPU_FFN");
+}
+
+// CPU packing must consist of full contiguous F32 rows with exact strides.
+// Leave the previously validated non-CPU branch unchanged.
+static bool predictor_cpu_packed_layout(const ggml_tensor * packed,
+    const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * c = nullptr) {
+    if (!packed || packed->type != GGML_TYPE_F32 ||
+        !ggml_is_contiguous(packed) || packed->ne[2] != 1 || packed->ne[3] != 1 ||
+        packed->nb[0] != sizeof(float) ||
+        packed->nb[1] != size_t(packed->ne[0]) * sizeof(float)) return false;
+    size_t offset = 0;
+    for (const auto * w : {a, b, c}) {
+        if (!w) continue;
+        if (w->type != GGML_TYPE_F32 || w->view_src != packed ||
+            w->view_offs != offset || w->ne[0] != packed->ne[0] ||
+            w->ne[1] <= 0 || w->ne[2] != 1 || w->ne[3] != 1 ||
+            w->nb[0] != packed->nb[0] || w->nb[1] != packed->nb[1] ||
+            !ggml_is_contiguous(w) || offset > ggml_nbytes(packed) ||
+            ggml_nbytes(w) > ggml_nbytes(packed) - offset) return false;
+        offset += ggml_nbytes(w);
+    }
+    return offset == ggml_nbytes(packed);
 }
 
 // A2.30.4: reuse only pristine graph metadata, never scheduler allocations.
@@ -37,7 +68,8 @@ struct PredictorGraphSnapshot {
     int n_ctx = 0;
     int n_past = 0;
     bool bridge = false;
-    bool fusion = false;
+    bool qkv_fusion = false;
+    bool ffn_fusion = false;
     bool softmax = false;
 };
 struct PredictorGraphScope {
@@ -66,7 +98,8 @@ ggml_cgraph * restore_predictor_snapshot(int slot, void * arena, size_t capacity
     auto & s = predictor_graph_scope.slots[slot];
     if (!s.bytes || s.arena != arena || s.capacity != capacity || s.identity != identity ||
         s.n_ctx != n_ctx || s.n_past != n_past || s.bridge != bridge ||
-        s.fusion != predictor_cpu_fusion_enabled() ||
+        s.qkv_fusion != predictor_cpu_qkv_enabled() ||
+        s.ffn_fusion != predictor_cpu_ffn_enabled() ||
         s.softmax != predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX")) {
         s = {};
         return nullptr;
@@ -97,7 +130,8 @@ void capture_predictor_snapshot(int slot, ggml_context * ctx, ggml_cgraph * grap
     s.n_ctx = n_ctx;
     s.n_past = n_past;
     s.bridge = bridge;
-    s.fusion = predictor_cpu_fusion_enabled();
+    s.qkv_fusion = predictor_cpu_qkv_enabled();
+    s.ffn_fusion = predictor_cpu_ffn_enabled();
     s.softmax = predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX");
     ++predictor_graph_scope.captures;
 }
@@ -249,7 +283,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         struct ggml_tensor * Kcur = nullptr;
         struct ggml_tensor * Vcur = nullptr;
         auto * packed = layer.attn_q->view_src;
-        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || (predictor_cpu_qkv_enabled() &&
+            predictor_cpu_packed_layout(packed, layer.attn_q, layer.attn_k, layer.attn_v))) && packed &&
             layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
             layer.attn_q->view_offs == 0 &&
             layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
@@ -303,7 +338,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_graph(TTSTransfo
         struct ggml_tensor * gate = nullptr;
         struct ggml_tensor * up = nullptr;
         auto * packed_ffn = layer.ffn_gate->view_src;
-        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed_ffn &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || (predictor_cpu_ffn_enabled() &&
+            predictor_cpu_packed_layout(packed_ffn, layer.ffn_gate, layer.ffn_up))) && packed_ffn &&
             layer.ffn_up->view_src == packed_ffn &&
             layer.ffn_gate->view_offs == 0 &&
             layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
@@ -455,7 +491,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         struct ggml_tensor * Kcur = nullptr;
         struct ggml_tensor * Vcur = nullptr;
         auto * packed = layer.attn_q->view_src;
-        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || (predictor_cpu_qkv_enabled() &&
+            predictor_cpu_packed_layout(packed, layer.attn_q, layer.attn_k, layer.attn_v))) && packed &&
             layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
             layer.attn_q->view_offs == 0 &&
             layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
@@ -553,7 +590,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
         struct ggml_tensor * gate = nullptr;
         struct ggml_tensor * up = nullptr;
         auto * packed_ffn = layer.ffn_gate->view_src;
-        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed_ffn &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || (predictor_cpu_ffn_enabled() &&
+            predictor_cpu_packed_layout(packed_ffn, layer.ffn_gate, layer.ffn_up))) && packed_ffn &&
             layer.ffn_up->view_src == packed_ffn &&
             layer.ffn_gate->view_offs == 0 &&
             layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
@@ -699,7 +737,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         struct ggml_tensor * Kcur = nullptr;
         struct ggml_tensor * Vcur = nullptr;
         auto * packed = layer.attn_q->view_src;
-        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || (predictor_cpu_qkv_enabled() &&
+            predictor_cpu_packed_layout(packed, layer.attn_q, layer.attn_k, layer.attn_v))) && packed &&
             layer.attn_k->view_src == packed && layer.attn_v->view_src == packed &&
             layer.attn_q->view_offs == 0 &&
             layer.attn_k->view_offs == ggml_nbytes(layer.attn_q) &&
@@ -805,7 +844,8 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
         struct ggml_tensor * gate = nullptr;
         struct ggml_tensor * up = nullptr;
         auto * packed_ffn = layer.ffn_gate->view_src;
-        if ((!ggml_backend_is_cpu(impl->state.backend) || predictor_cpu_fusion_enabled()) && packed_ffn &&
+        if ((!ggml_backend_is_cpu(impl->state.backend) || (predictor_cpu_ffn_enabled() &&
+            predictor_cpu_packed_layout(packed_ffn, layer.ffn_gate, layer.ffn_up))) && packed_ffn &&
             layer.ffn_up->view_src == packed_ffn &&
             layer.ffn_gate->view_offs == 0 &&
             layer.ffn_up->view_offs == ggml_nbytes(layer.ffn_gate) &&
