@@ -1594,6 +1594,21 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                     }
                     decoder_stage(c_ok ? "A2814_C_FEATURE_GATE_PASS" : "A2814_C_FEATURE_GATE_FAIL", n_frames);
                     if (c_ok) {
+                        auto * retained = ggml_graph_get_tensor(gc, "a2814_dec1_output");
+                        if (retained && output_b && retained->buffer && output_b->buffer &&
+                            retained->buffer != output_b->buffer && !retained->view_src) {
+                            ggml_backend_synchronize(state.backend);
+                            ggml_backend_sched_free(graph_b_sched);
+                            graph_b_sched = nullptr;
+                            ggml_free(graph_b_ctx);
+                            graph_b_ctx = nullptr;
+                            decoder_stage("A294_RELEASE_PREVIOUS_AFTER_C", n_frames);
+                            c_ok = health_probe();
+                        } else {
+                            decoder_stage("A294_RELEASE_DEFERRED_AFTER_C", n_frames);
+                        }
+                    }
+                    if (c_ok) {
                         struct Dec2Mode {
                             std::string old;
                             bool had = false;
@@ -1953,9 +1968,11 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                     }
                     // CResources releases C before B is released.
                 }
-                ggml_backend_sched_reset(graph_b_sched);
-                ggml_backend_sched_free(graph_b_sched);
-                ggml_free(graph_b_ctx);
+                if (graph_b_sched) {
+                    ggml_backend_sched_reset(graph_b_sched);
+                    ggml_backend_sched_free(graph_b_sched);
+                }
+                if (graph_b_ctx) ggml_free(graph_b_ctx);
             } else {
                 ggml_backend_sched_free(graph_b_sched);
                 if (graph_b_ctx) ggml_free(graph_b_ctx);
