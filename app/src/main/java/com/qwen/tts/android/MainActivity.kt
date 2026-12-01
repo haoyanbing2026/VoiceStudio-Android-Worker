@@ -1634,7 +1634,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val nativeStart = SystemClock.elapsedRealtime()
                                 journalInference("NATIVE_BEGIN language=${params.languageId} limit=${params.maxAudioTokens}")
                                 val checkpoint = File(prompt.parentFile, "hybrid-${audit.getString("attempt_id")}.codec")
-                                val nativeTrace = File(prompt.parentFile, "native-${audit.getString("attempt_id")}.stages")
+                                val nativeTrace = File(checkpoint.absolutePath + ".stages")
                                 audit.put("native_trace_path", nativeTrace.absolutePath)
                                 saveIclAudit(audit)
                                 android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", nativeTrace.absolutePath, true)
