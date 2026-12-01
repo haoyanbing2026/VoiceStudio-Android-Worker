@@ -164,16 +164,27 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
             const int64_t halo = (weight->ne[0] - 1) * dilation;
             const int64_t total = x->ne[0] - halo;
             constexpr int64_t tile = 32768;
-            ggml_tensor * joined = nullptr;
+            std::vector<ggml_tensor *> parts;
             for (int64_t pos = 0; pos < total; pos += tile) {
                 const int64_t len = std::min(tile, total-pos);
                 auto * v = ggml_view_3d(ctx0, x, len+halo, x->ne[1], x->ne[2],
                     x->nb[1], x->nb[2], pos*x->nb[0]);
                 auto * part = channel_tiled_conv(ggml_cont(ctx0,v), weight, dilation);
                 ggml_format_name(part, "a2302_f_time_tile_%lld", (long long)pos);
-                joined = joined ? ggml_concat(ctx0, joined, part, 0) : part;
+                parts.push_back(part);
             }
-            return joined;
+            // Balanced concatenation avoids quadratic cumulative prefix copies.
+            while (parts.size() > 1) {
+                std::vector<ggml_tensor *> next;
+                next.reserve((parts.size()+1)/2);
+                for (size_t i=0; i<parts.size(); i+=2) {
+                    next.push_back(i+1<parts.size()
+                        ? ggml_concat(ctx0, parts[i], parts[i+1], 0)
+                        : parts[i]);
+                }
+                parts.swap(next);
+            }
+            return parts.empty() ? nullptr : parts.front();
         };
         for (int i = 0; i < 3; ++i) {
             const auto & res = block.res[i];
