@@ -1185,6 +1185,71 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                     }
                                 }
                                 decoder_stage(f_ok ? "A2817_F_FEATURE_GATE_PASS" : "A2817_F_FEATURE_GATE_FAIL", n_frames);
+                                if (f_ok) {
+                                    struct FinalMode {
+                                        std::string old;
+                                        bool had = false;
+                                        FinalMode() {
+                                            if (const char * p = std::getenv("VOICESTUDIO_DECODER_FINAL_ONLY")) { old = p; had = true; }
+                                            setenv("VOICESTUDIO_DECODER_FINAL_ONLY", "1", 1);
+                                        }
+                                        ~FinalMode() {
+                                            if (had) setenv("VOICESTUDIO_DECODER_FINAL_ONLY", old.c_str(), 1);
+                                            else unsetenv("VOICESTUDIO_DECODER_FINAL_ONLY");
+                                        }
+                                    } mode;
+                                    CResources gr{nullptr, nullptr};
+                                    auto * graph = decoder_internal::ops::build_graph_impl(*this, n_frames, &gr.ctx);
+                                    gr.sched = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
+                                    auto * source = ggml_graph_get_tensor(gf4, "a2817_dec4_output");
+                                    bool ok = false;
+                                    if (graph && gr.ctx && gr.sched && source) {
+                                        auto * in = ggml_graph_get_tensor(graph, "a2818_final_input");
+                                        auto * out = ggml_graph_get_tensor(graph, "a2818_final_audio");
+                                        if (in && out && in->type == source->type && ggml_are_same_shape(in, source) && ggml_is_contiguous(source)) {
+                                            in->buffer = source->buffer;
+                                            in->data = source->data;
+                                            ggml_backend_sched_set_tensor_backend(gr.sched, in, state.backend);
+                                            ggml_backend_sched_set_tensor_backend(gr.sched, out, state.backend);
+                                            ok = ggml_backend_sched_alloc_graph(gr.sched, graph) &&
+                                                in->buffer == source->buffer && in->data == source->data;
+                                            for (int i = 0; ok && i < ggml_graph_n_nodes(graph); ++i)
+                                                ok = ggml_backend_sched_get_tensor_backend(gr.sched, ggml_graph_node(graph, i)) == state.backend;
+                                            decoder_stage(ok ? "A2818_G_GPU_BINDING_OK" : "A2818_G_GPU_BINDING_FAILED", n_frames);
+                                            for (int i = 0; ok && i < ggml_graph_n_nodes(graph); ++i) {
+                                                auto * node = ggml_graph_node(graph, i);
+                                                if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+                                                    if (FILE * f = std::fopen(path, "a")) {
+                                                        std::fprintf(f, "A2818_G_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
+                                                        std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                                                    }
+                                                }
+                                                auto view = ggml_graph_view(graph, i, i+1);
+                                                ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
+                                                if (ok) { ggml_backend_synchronize(state.backend); ok = health_probe(); }
+                                                if (ok) decoder_stage("A2818_G_NODE_HEALTH_OK", i);
+                                            }
+                                            ok = ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
+                                                ggml_nelements(out) == (int64_t)n_frames * 1920;
+                                            if (ok) {
+                                                samples.resize((size_t)ggml_nelements(out));
+                                                double energy = 0;
+                                                for (size_t off = 0; off < samples.size(); off += 65536) {
+                                                    const size_t len = std::min<size_t>(65536, samples.size()-off);
+                                                    ggml_backend_tensor_get(out, samples.data()+off, off*sizeof(float), len*sizeof(float));
+                                                }
+                                                for (float v : samples) {
+                                                    if (!std::isfinite(v) || std::abs(v)>1.00001f) { ok=false; break; }
+                                                    energy += (double)v*v;
+                                                }
+                                                ok = ok && std::isfinite(energy) && energy > 0;
+                                            }
+                                        }
+                                    }
+                                    decoder_stage(ok ? "A2818_G_AUDIO_GATE_PASS" : "A2818_G_AUDIO_GATE_FAIL", n_frames);
+                                    if (!ok) samples.clear();
+                                }
+
                             }
 
                         }
@@ -1206,6 +1271,13 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         ggml_backend_sched_reset(state.sched);
         decoder_internal::ops::release_cached_decode_graph(*this);
         const bool handoff_requested = handoff && std::strcmp(handoff, "1") == 0;
+        if (handoff_requested && valid && snapshot_ok && graph_b_ok &&
+            samples.size() == (size_t)n_frames * 1920) {
+            decoder_stage("A2818_GPU_AUDIO_COMPLETE", n_frames);
+            error_msg.clear();
+            return true;
+        }
+        samples.clear();
         if (!valid) {
             decoder_stage("A276_GRAPH_A_LAYOUT_FAILED", n_frames);
             error_msg = "Graph A output shape, type or buffer invalid";
