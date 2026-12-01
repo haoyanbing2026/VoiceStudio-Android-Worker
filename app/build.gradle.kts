@@ -51,8 +51,8 @@ android {
         applicationId = "com.voicestudio.android.worker"
         minSdk = 31
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.3.16-a2.30.3-${vsBuildCommit.take(12)}"
+        versionCode = 34
+        versionName = "0.3.17-a2.30.5-${vsBuildCommit.take(12)}"
         buildConfigField("String", "VS_BUILD_COMMIT", "\"${vsBuildCommit}\"")
 
         ndk {
