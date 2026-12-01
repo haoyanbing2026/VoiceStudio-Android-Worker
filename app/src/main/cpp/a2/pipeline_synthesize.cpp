@@ -1614,7 +1614,9 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         };
         stage("CODEC_SAVED", decoder_frames);
     }
-    if (get_backend_preference() == backend_preference::auto_select) {
+    // A2.29.3: opt-in full-sequence path; existing AUTO policy stays unchanged otherwise.
+    const bool staged_gpu_decode = env_flag_enabled("VOICESTUDIO_DECODER_GRAPH_B_HANDOFF");
+    if (get_backend_preference() == backend_preference::auto_select && !staged_gpu_decode) {
         const char * checkpoint = std::getenv("VOICESTUDIO_CODEC_CHECKPOINT");
         auto stage = [&](const char * name, int32_t frame) {
             if (!checkpoint || !checkpoint[0]) return;
@@ -1648,6 +1650,11 @@ tts_result pipeline_internal::ops::synthesize_internal(Qwen3TTS & self,
         }
     } else if (!self.audio_decoder_.decode(decoder_code_data, decoder_frames, result.audio)) {
         result.error_msg = "Failed to decode speech codes: " + self.audio_decoder_.get_error();
+        return result;
+    }
+    if (staged_gpu_decode && result.audio.size() != (size_t)decoder_frames * qwen3_tts_codec_hop_length) {
+        result.audio.clear();
+        result.error_msg = "A2.29.3 staged GPU decoder sample count mismatch";
         return result;
     }
     const audio_decoder_timing & decoder_timing = self.audio_decoder_.get_last_timing();
