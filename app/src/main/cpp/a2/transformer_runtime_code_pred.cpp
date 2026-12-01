@@ -533,6 +533,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         }
         if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
             error_msg_ = "Failed to allocate code predictor prefill graph";
+            ggml_backend_sched_reset(impl_->state.sched);
             return false;
         }
         if (predictor_probe) {
@@ -750,6 +751,7 @@ bool TTSTransformer::predict_codes_autoregressive(const float * hidden, int32_t 
         }
         if (!ggml_backend_sched_alloc_graph(impl_->state.sched, gf)) {
             error_msg_ = "Failed to allocate code predictor step graph";
+            ggml_backend_sched_reset(impl_->state.sched);
             return false;
         }
     vs_gpu_stage("code_pred_step ALLOC_END_UPLOAD_BEGIN");

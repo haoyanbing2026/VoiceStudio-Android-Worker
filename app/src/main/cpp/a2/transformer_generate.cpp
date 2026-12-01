@@ -16,6 +16,12 @@
 namespace qwen3_tts {
 void a219_predictor_perf_reset();
 void a219_predictor_perf_flush();
+void a2304_predictor_graph_scope_begin(const TTSTransformer * owner);
+void a2304_predictor_graph_scope_end();
+struct A2304PredictorGraphScope {
+    explicit A2304PredictorGraphScope(const TTSTransformer * owner) { a2304_predictor_graph_scope_begin(owner); }
+    ~A2304PredictorGraphScope() { a2304_predictor_graph_scope_end(); }
+};
 struct A219PerfScope {
     A219PerfScope() { a219_predictor_perf_reset(); }
     ~A219PerfScope() { a219_predictor_perf_flush(); }
@@ -244,6 +250,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         }
     }
     transformer_internal::ops::maybe_reserve_scheduler_graphs(*this, prefill_len, required_ctx);
+    A2304PredictorGraphScope predictor_graph_scope(this);
 
     std::vector<float> hidden_out;
     std::vector<float> logits;

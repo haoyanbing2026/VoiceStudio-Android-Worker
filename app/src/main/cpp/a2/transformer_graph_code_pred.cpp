@@ -7,6 +7,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <array>
+#include <memory>
+#include <new>
+#include <cstdint>
 
 namespace qwen3_tts {
 void a220_fusion_graph_count(int kind, bool fused);
@@ -17,6 +21,104 @@ void a220_fusion_graph_count(int kind, bool fused);
 static bool predictor_cpu_fusion_enabled() {
     const char * value = std::getenv("VOICESTUDIO_PREDICTOR_CPU_FUSION");
     return value && std::strcmp(value, "1") == 0;
+}
+
+// A2.30.4: reuse only pristine graph metadata, never scheduler allocations.
+// Graph and tensor pointers inside the snapshot are valid only at the original
+// arena address, within one generate() call. CPU-only and explicit opt-in.
+namespace {
+struct PredictorGraphSnapshot {
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t used = 0;
+    size_t capacity = 0;
+    void * arena = nullptr;
+    ggml_cgraph * graph = nullptr;
+    std::array<const void *, 7> identity{};
+    int n_ctx = 0;
+    int n_past = 0;
+    bool bridge = false;
+    bool fusion = false;
+    bool softmax = false;
+};
+struct PredictorGraphScope {
+    const TTSTransformer * owner = nullptr;
+    std::array<PredictorGraphSnapshot, 15> slots{};
+    unsigned hits = 0;
+    unsigned captures = 0;
+};
+thread_local PredictorGraphScope predictor_graph_scope;
+constexpr size_t predictor_snapshot_limit = 2u * 1024u * 1024u;
+
+bool predictor_env_one(const char * name) {
+    const char * value = std::getenv(name);
+    return value && std::strcmp(value, "1") == 0;
+}
+
+bool predictor_snapshot_allowed(const TTSTransformer & self, ggml_backend_t backend) {
+    return predictor_graph_scope.owner == &self && backend &&
+        ggml_backend_is_cpu(backend) &&
+        predictor_env_one("VOICESTUDIO_PREDICTOR_GRAPH_REUSE") &&
+        !std::getenv("VOICESTUDIO_TALKER_LAYER_PROBE");
+}
+
+ggml_cgraph * restore_predictor_snapshot(int slot, void * arena, size_t capacity,
+    const std::array<const void *, 7> & identity, int n_ctx, int n_past, bool bridge) {
+    auto & s = predictor_graph_scope.slots[slot];
+    if (!s.bytes || s.arena != arena || s.capacity != capacity || s.identity != identity ||
+        s.n_ctx != n_ctx || s.n_past != n_past || s.bridge != bridge ||
+        s.fusion != predictor_cpu_fusion_enabled() ||
+        s.softmax != predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX")) {
+        s = {};
+        return nullptr;
+    }
+    // The previous graph execution has already completed and the scheduler was
+    // reset by the runtime. Restore all graph bookkeeping and tensor metadata,
+    // including the original null allocation pointers and source edges.
+    std::memcpy(arena, s.bytes.get(), s.used);
+    ++predictor_graph_scope.hits;
+    return s.graph;
+}
+
+void capture_predictor_snapshot(int slot, ggml_context * ctx, ggml_cgraph * graph,
+    void * arena, size_t capacity, const std::array<const void *, 7> & identity,
+    int n_ctx, int n_past, bool bridge) {
+    const size_t used = ggml_used_mem(ctx);
+    if (!used || used > capacity || used > predictor_snapshot_limit) return;
+    auto bytes = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[used]);
+    if (!bytes) return;
+    std::memcpy(bytes.get(), arena, used);
+    auto & s = predictor_graph_scope.slots[slot];
+    s.bytes = std::move(bytes);
+    s.used = used;
+    s.capacity = capacity;
+    s.arena = arena;
+    s.graph = graph;
+    s.identity = identity;
+    s.n_ctx = n_ctx;
+    s.n_past = n_past;
+    s.bridge = bridge;
+    s.fusion = predictor_cpu_fusion_enabled();
+    s.softmax = predictor_env_one("VOICESTUDIO_PREDICTOR_FUSED_SOFTMAX");
+    ++predictor_graph_scope.captures;
+}
+} // namespace
+
+void a2304_predictor_graph_scope_begin(const TTSTransformer * owner) {
+    predictor_graph_scope = {};
+    predictor_graph_scope.owner = owner;
+}
+
+void a2304_predictor_graph_scope_end() {
+    const auto & s = predictor_graph_scope;
+    if (s.captures || s.hits) {
+        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A2304_PREDICTOR_GRAPH_REUSE captures=%u hits=%u\n", s.captures, s.hits);
+                std::fclose(f);
+            }
+        }
+    }
+    predictor_graph_scope = {};
 }
 
 // Normalize each head independently; flatten rows to avoid 3D kernel/broadcast ambiguity.
@@ -263,6 +365,16 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
     const int n_tokens = 2;
     const int n_kv_ctx = impl->state.code_pred_cache.n_ctx;
     const bool use_code_pred_mrope = false;
+    const bool reuse_graph = predictor_snapshot_allowed(self, impl->state.backend);
+    auto & meta = impl->state.code_pred_compute_meta[0];
+    const std::array<const void *, 7> identity{{
+        impl->model.ctx, impl->state.code_pred_cache.ctx, impl->state.code_pred_cache.buffer,
+        impl->state.hidden_bridge, impl->state.backend, impl->state.backend_cpu, impl->state.sched
+    }};
+    if (reuse_graph) {
+        if (auto * cached = restore_predictor_snapshot(0, meta.data(), meta.size(),
+                identity, n_kv_ctx, 0, use_hidden_bridge)) return cached;
+    }
 
     struct ggml_init_params params = {
         /*.mem_size   =*/ impl->state.code_pred_compute_meta[0].size(),
@@ -484,6 +596,10 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_prefill_graph(TT
 
     ggml_build_forward_expand(gf, logits);
 
+    if (reuse_graph) {
+        capture_predictor_snapshot(0, ctx0, gf, meta.data(), meta.size(),
+            identity, n_kv_ctx, 0, use_hidden_bridge);
+    }
     ggml_free(ctx0);
     return gf;
 }
@@ -502,6 +618,17 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
     const int n_tokens = 1;
     const int n_kv_ctx = impl->state.code_pred_cache.n_ctx;
     const bool use_code_pred_mrope = false;
+    const bool reuse_graph = generation_step > 0 && generation_step < 15 &&
+        predictor_snapshot_allowed(self, impl->state.backend);
+    auto & meta = impl->state.code_pred_compute_meta[generation_step];
+    const std::array<const void *, 7> identity{{
+        impl->model.ctx, impl->state.code_pred_cache.ctx, impl->state.code_pred_cache.buffer,
+        impl->state.hidden_bridge, impl->state.backend, impl->state.backend_cpu, impl->state.sched
+    }};
+    if (reuse_graph) {
+        if (auto * cached = restore_predictor_snapshot(generation_step, meta.data(), meta.size(),
+                identity, n_kv_ctx, n_past, false)) return cached;
+    }
 
     struct ggml_init_params params = {
         /*.mem_size   =*/ impl->state.code_pred_compute_meta[generation_step].size(),
@@ -717,6 +844,10 @@ struct ggml_cgraph * transformer_internal::ops::build_code_pred_step_graph(TTSTr
 
     ggml_build_forward_expand(gf, logits);
 
+    if (reuse_graph) {
+        capture_predictor_snapshot(generation_step, ctx0, gf, meta.data(), meta.size(),
+            identity, n_kv_ctx, n_past, false);
+    }
     ggml_free(ctx0);
     return gf;
 }
