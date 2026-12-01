@@ -586,6 +586,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             decoder_stage("A289_BASELINE", n_frames);
             if (!health_probe()) { error_msg = "A289 baseline failed"; return false; }
             int begin = 0;
+            bool fine = false;
             compute_status = GGML_STATUS_SUCCESS;
             for (int i = 0; i < count; ++i) {
                 auto * t = ggml_graph_node(gf, i);
@@ -593,7 +594,21 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     !std::strcmp(t->name, "pre_conv_output") ||
                     !std::strcmp(t->name, "pre_tfm_output") ||
                     !std::strcmp(t->name, "a289_upsample_0") || i == count - 1;
-                if (!boundary) continue;
+                if (fine && profile.path) {
+                    if (FILE * f = std::fopen(profile.path, "a")) {
+                        std::fprintf(f, "A2810_NODE index=%d name=%s op=%s type=%d ne=%lld,%lld,%lld,%lld bytes=%zu view_offs=%zu\n",
+                            i, t->name, ggml_op_name(t->op), (int)t->type,
+                            (long long)t->ne[0], (long long)t->ne[1], (long long)t->ne[2], (long long)t->ne[3],
+                            ggml_nbytes(t), t->view_offs);
+                        for (int j = 0; j < GGML_MAX_SRC; ++j) {
+                            auto * src = t->src[j];
+                            if (src) std::fprintf(f, "A2810_SRC index=%d slot=%d name=%s bytes=%zu view_offs=%zu\n",
+                                i, j, src->name, ggml_nbytes(src), src->view_offs);
+                        }
+                        std::fflush(f); fsync(fileno(f)); std::fclose(f);
+                    }
+                }
+                if (!boundary && !fine) continue;
                 if (profile.path) {
                     if (FILE * f = std::fopen(profile.path, "a")) {
                         std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
@@ -607,6 +622,10 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 decoder_stage("A289_SLICE_COMPUTE_END", i);
                 if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
                 decoder_stage("A289_SLICE_HEALTH_OK", i);
+                if (!std::strcmp(t->name, "a289_upsample_0")) {
+                    fine = true;
+                    decoder_stage("A2810_FINE_BEGIN", i + 1);
+                }
                 begin = i + 1;
             }
         } else {
