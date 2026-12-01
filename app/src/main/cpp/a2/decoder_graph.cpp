@@ -43,9 +43,12 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     auto & state = self.impl_->state;
     const auto & cfg = model.config;
 
+    // A2.28.14: isolated decoder stages own their metadata for their full lifetime.
+    const char * isolated_stage = std::getenv("VOICESTUDIO_DECODER_DEC0_ONLY");
+    const bool owned_meta = isolated_stage && std::strcmp(isolated_stage, "1") == 0;
     struct ggml_init_params params = {
         /*.mem_size   =*/ state.compute_meta.size(),
-        /*.mem_buffer =*/ state.compute_meta.data(),
+        /*.mem_buffer =*/ owned_meta ? nullptr : state.compute_meta.data(),
         /*.no_alloc   =*/ true,
     };
 
