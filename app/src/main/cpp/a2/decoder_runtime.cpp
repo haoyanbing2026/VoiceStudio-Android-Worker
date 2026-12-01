@@ -927,6 +927,14 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                     ggml_context * cc = nullptr;
                     auto * gc = decoder_internal::ops::build_graph_impl(*this, n_frames, &cc);
                     auto * sc = ggml_backend_sched_new(backends, nullptr, 2, 4096, false, true);
+                    struct CResources {
+                        ggml_backend_sched_t sched;
+                        ggml_context * ctx;
+                        ~CResources() {
+                            if (sched) ggml_backend_sched_free(sched);
+                            if (ctx) ggml_free(ctx);
+                        }
+                    } resources{sc, cc};
                     bool bound = false;
                     if (gc && cc && sc && output_b) {
                         auto * in = ggml_graph_get_tensor(gc, "a2814_dec1_input");
@@ -961,7 +969,11 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 }
                             }
                             auto view = ggml_graph_view(gc, i, i + 1);
-                            if (ggml_backend_graph_compute(state.backend, &view) != GGML_STATUS_SUCCESS || !health_probe()) {
+                            if (ggml_backend_graph_compute(state.backend, &view) != GGML_STATUS_SUCCESS) {
+                                bound = false; break;
+                            }
+                            ggml_backend_synchronize(state.backend);
+                            if (!health_probe()) {
                                 bound = false; break;
                             }
                             decoder_stage("A2814_C_NODE_HEALTH_OK", i);
@@ -981,8 +993,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         }
                     }
                     decoder_stage(c_ok ? "A2814_C_FEATURE_GATE_PASS" : "A2814_C_FEATURE_GATE_FAIL", n_frames);
-                    if (sc) ggml_backend_sched_free(sc);
-                    if (cc) ggml_free(cc);
+                    // CResources releases C before B is released.
                 }
                 ggml_backend_sched_reset(graph_b_sched);
                 ggml_backend_sched_free(graph_b_sched);
