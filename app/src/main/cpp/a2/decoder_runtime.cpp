@@ -657,6 +657,41 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 decoder_stage("A289_SLICE_COMPUTE_END", i);
                 if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
                 decoder_stage("A289_SLICE_HEALTH_OK", i);
+                // A2.28.20: independent VQ reference using uploaded code indices.
+                if (!std::strcmp(t->name,"vq_output") && t->type==GGML_TYPE_F32 && ggml_is_contiguous(t)) {
+                    const size_t dim=model.vq_first_codebook->ne[0], hidden=t->ne[1];
+                    std::vector<float> first(dim), rest(dim), row(dim), w0(dim), w1(dim);
+                    double e2=0,r2=0; size_t tested=0; bool valid=true;
+                    for(int frame=0;valid && frame<n_frames;frame+=std::max(1,n_frames/8)) {
+                        std::fill(rest.begin(),rest.end(),0);
+                        for(int cb=0;cb<16;++cb) {
+                            char name[32]; std::snprintf(name,sizeof(name),"codes_cb%d",cb);
+                            auto * ids=ggml_graph_get_tensor(gf,name);
+                            auto * book=cb==0?model.vq_first_codebook:model.vq_rest_codebook[cb-1];
+                            int32_t id=-1;
+                            if(!ids || !book || book->type!=GGML_TYPE_F32 || book->ne[0]!=(int64_t)dim) {valid=false;break;}
+                            ggml_backend_tensor_get(ids,&id,frame*sizeof(id),sizeof(id));
+                            if(id<0 || id>=book->ne[1]) {valid=false;break;}
+                            ggml_backend_tensor_get(book,row.data(),id*book->nb[1],dim*sizeof(float));
+                            if(cb==0) first=row; else for(size_t k=0;k<dim;++k) rest[k]+=row[k];
+                        }
+                        if(!valid) break;
+                        auto * p0=model.vq_first_output_proj; auto * p1=model.vq_rest_output_proj;
+                        if(!p0 || !p1 || p0->type!=GGML_TYPE_F32 || p1->type!=GGML_TYPE_F32 || !ggml_is_contiguous(p0) || !ggml_is_contiguous(p1) || ggml_nelements(p0)!=(int64_t)(dim*hidden) || ggml_nelements(p1)!=(int64_t)(dim*hidden)) {valid=false;break;}
+                        for(size_t h=0;h<hidden;h+=std::max<size_t>(1,hidden/16)) {
+                            ggml_backend_tensor_get(p0,w0.data(),h*dim*sizeof(float),dim*sizeof(float));
+                            ggml_backend_tensor_get(p1,w1.data(),h*dim*sizeof(float),dim*sizeof(float));
+                            double ref=0; for(size_t k=0;k<dim;++k) ref+=(double)first[k]*w0[k]+(double)rest[k]*w1[k];
+                            float actual=0; ggml_backend_tensor_get(t,&actual,h*t->nb[1]+frame*sizeof(float),sizeof(float));
+                            double d=actual-ref; e2+=d*d;r2+=ref*ref;++tested;
+                        }
+                    }
+                    double rel=std::sqrt(e2/std::max(r2,1e-20));
+                    if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2820_VQ_ORACLE status=%s tested=%zu relative_rmse=%.9g\n",!valid||!tested?"UNAVAILABLE":std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel);
+                        std::fclose(f);
+                    }
+                }
                 // A2.28.19: inspect live boundary values before the next slice.
                 if (boundary && t->buffer && ggml_is_contiguous(t) && t->type == GGML_TYPE_F32) {
                     const size_t n = (size_t)ggml_nelements(t);
