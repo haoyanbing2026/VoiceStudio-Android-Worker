@@ -137,7 +137,7 @@ jobs:
           apk="artifacts/apk/voicestudio-android-a2-diagnostic-arm64-v8a.apk"
           if grep -q 'A2823_NATIVE_COMMIT_' app/src/main/cpp/a2/decoder_runtime.cpp; then
             "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > artifacts/apk/apk-badging.txt
-            grep -F "versionName='0.3.16-a2.29.3-${commit:0:12}'" artifacts/apk/apk-badging.txt
+            grep -F "versionName='0.3.16-a2.29.4-${commit:0:12}'" artifacts/apk/apk-badging.txt
             python3 - "$apk" "$commit" <<'PY'
           import sys, zipfile, hashlib
           apk, commit = sys.argv[1:]
