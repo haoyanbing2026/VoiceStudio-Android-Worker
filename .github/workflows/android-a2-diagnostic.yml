@@ -1,10 +1,16 @@
 name: Android A2 Diagnostic Build
 
 on:
+  push:
+    branches: [android-a2]
+    paths:
+      - 'app/**'
+      - 'tools/check_predictor_audit.py'
+      - '.github/workflows/android-a2-diagnostic.yml'
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Branch or commit to build (normally android-a2)"
+        description: "Trusted development branch (android-a2)"
         required: true
         default: "android-a2"
         type: string
@@ -19,21 +25,27 @@ jobs:
     steps:
       - name: Require trusted build ref
         env:
-          REQUESTED_REF: ${{ inputs.source_ref }}
-        run: test "$REQUESTED_REF" = android-a2
+          REQUESTED_REF: ${{ inputs.source_ref || github.ref_name }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          test "$REQUESTED_REF" = android-a2
+          test "$EVENT_REF" = refs/heads/android-a2
 
       - name: Checkout A2 source
         uses: actions/checkout@v4
         with:
-          ref: android-a2
+          ref: ${{ github.sha }}
           persist-credentials: false
           submodules: recursive
 
       - name: Record build identity
         env:
-          REQUESTED_REF: ${{ inputs.source_ref }}
+          REQUESTED_REF: ${{ inputs.source_ref || github.ref_name }}
+          EXPECTED_COMMIT: ${{ github.sha }}
         shell: bash
         run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           mkdir -p artifacts
           {
             echo "Requested ref: $REQUESTED_REF"
@@ -50,7 +62,10 @@ jobs:
           git submodule update --init --recursive --depth=1
 
       - name: Predictor audit self-tests
-        run: python3 tools/check_predictor_audit.py --self-test
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 tools/check_predictor_audit.py --self-test 2>&1 | tee artifacts/predictor-self-tests.log
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -177,6 +192,7 @@ jobs:
           path: |
             artifacts/build-identity.txt
             artifacts/gradle-build.log
+            artifacts/predictor-self-tests.log
           if-no-files-found: warn
           retention-days: 14
 
