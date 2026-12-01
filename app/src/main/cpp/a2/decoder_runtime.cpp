@@ -534,6 +534,41 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
             }, &profile);
     }
     // A2.28.9: independent probe outside scheduler callbacks.
+    // A2.28.19: sample actual matmul operands before allocator reuse.
+    auto matmul_oracle = [&](ggml_tensor * node, const char * stage, int index) {
+        if (!node || node->op != GGML_OP_MUL_MAT) return;
+        auto * a=node->src[0]; auto * b=node->src[1];
+        if (!a || !b || a->type!=GGML_TYPE_F16 || b->type!=GGML_TYPE_F16 ||
+            node->type!=GGML_TYPE_F32 || !ggml_is_contiguous(a) ||
+            !ggml_is_contiguous(b) || !ggml_is_contiguous(node) ||
+            a->ne[0]!=b->ne[0] || a->ne[2]!=1 || b->ne[2]!=1 ||
+            a->ne[3]!=1 || b->ne[3]!=1 || node->ne[0]!=a->ne[1] ||
+            node->ne[1]!=b->ne[1] || a->ne[0]<=0 || a->ne[0]>65536 ||
+            a->ne[1]<=0 || b->ne[1]<=0) return;
+        const size_t k=a->ne[0], m=a->ne[1], n=b->ne[1];
+        std::vector<ggml_fp16_t> x(k), y(k);
+        double err=0, refenergy=0, maxerr=0;
+        size_t tested=0;
+        for(size_t j=0;j<n;j+=std::max<size_t>(1,n/3)) {
+            ggml_backend_tensor_get(b,y.data(),j*b->nb[1],k*sizeof(ggml_fp16_t));
+            for(size_t i=0;i<m;i+=std::max<size_t>(1,m/3)) {
+                ggml_backend_tensor_get(a,x.data(),i*a->nb[1],k*sizeof(ggml_fp16_t));
+                double ref=0;
+                for(size_t z=0;z<k;++z) ref+=(double)ggml_fp16_to_fp32(x[z])*ggml_fp16_to_fp32(y[z]);
+                float actual=0;
+                ggml_backend_tensor_get(node,&actual,j*node->nb[1]+i*sizeof(float),sizeof(float));
+                double d=actual-ref;
+                err+=d*d; refenergy+=ref*ref; maxerr=std::max(maxerr,std::abs(d)); ++tested;
+            }
+        }
+        double rel=std::sqrt(err/std::max(refenergy,1e-20));
+        if(const char * path=std::getenv("VOICESTUDIO_DECODER_TRACE")) {
+            if(FILE * f=std::fopen(path,"a")) {
+                std::fprintf(f,"A2819_MATMUL_ORACLE stage=%s index=%d name=%s status=%s tested=%zu relative_rmse=%.9g max_abs=%.9g\n",stage,index,node->name,std::isfinite(rel)&&rel<=0.02?"PASS":"FAIL",tested,rel,maxerr);
+                std::fclose(f);
+            }
+        }
+    };
     auto health_probe = [&]() -> bool {
             decoder_stage("A288_HEALTH_ALLOC_BEGIN", n_frames);
             ggml_init_params hp = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
@@ -1014,7 +1049,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                             if (!health_probe()) {
                                 bound = false; break;
                             }
-                            decoder_stage("A2814_C_NODE_HEALTH_OK", i);
+if (bound && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C",i);
+                                                        decoder_stage("A2814_C_NODE_HEALTH_OK", i);
                         }
                         if (bound && out && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
                             out->ne[0] == (int64_t)n_frames * 32 && out->ne[1] == model.dec_blocks[0].conv_t_w->ne[1] &&
@@ -1073,7 +1109,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                     auto view = ggml_graph_view(gd, i, i+1);
                                     d_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
                                     if (d_ok) { ggml_backend_synchronize(state.backend); d_ok = health_probe(); }
-                                    if (d_ok) decoder_stage("A2815_D_NODE_HEALTH_OK", i);
+                                    if (d_ok && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
+                            if (d_ok) decoder_stage("A2815_D_NODE_HEALTH_OK", i);
                                 }
                                 d_ok = d_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
                                     out->ne[0] == (int64_t)n_frames * 160 && out->ne[1] == model.dec_blocks[1].conv_t_w->ne[1] &&
@@ -1137,7 +1174,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                         auto view = ggml_graph_view(ge, i, i+1);
                                         e_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
                                         if (e_ok) { ggml_backend_synchronize(state.backend); e_ok = health_probe(); }
-                                        if (e_ok) decoder_stage("A2816_E_NODE_HEALTH_OK", i);
+                                        if (e_ok && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
+                            if (e_ok) decoder_stage("A2816_E_NODE_HEALTH_OK", i);
                                     }
                                     e_ok = e_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
                                         out->ne[0] == (int64_t)n_frames * 640 && out->ne[1] == model.dec_blocks[2].conv_t_w->ne[1] &&
@@ -1201,7 +1239,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                             auto view = ggml_graph_view(gf4, i, i+1);
                                             f_ok = ggml_backend_graph_compute(state.backend, &view) == GGML_STATUS_SUCCESS;
                                             if (f_ok) { ggml_backend_synchronize(state.backend); f_ok = health_probe(); }
-                                            if (f_ok) decoder_stage("A2817_F_NODE_HEALTH_OK", i);
+                                            if (f_ok && std::strncmp(node->name,"a2814_res_mm_",13)==0 && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"F",i);
+                            if (f_ok) decoder_stage("A2817_F_NODE_HEALTH_OK", i);
                                         }
                                         f_ok = f_ok && out->type == GGML_TYPE_F32 && ggml_is_contiguous(out) &&
                                             out->ne[0] == (int64_t)n_frames * 1920 && out->ne[1] == model.dec_blocks[3].conv_t_w->ne[1] &&
