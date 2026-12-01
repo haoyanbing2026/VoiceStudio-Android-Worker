@@ -210,6 +210,18 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
     ggml_set_name(cur, "upsample_output");
     if (std::getenv("VOICESTUDIO_DECODER_NUMERIC_PROBE")) ggml_set_output(cur);
 
+    // Standalone graph A: terminate before any DEC0 operation.
+    if (const char * stage = std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY");
+        stage && std::strcmp(stage, "1") == 0) {
+        cur = ggml_dup(ctx0, cur);
+        ggml_set_name(cur, "audio");
+        ggml_set_output(cur);
+        ggml_build_forward_expand(gf, cur);
+        if (graph_ctx_out) *graph_ctx_out = ctx0;
+        else ggml_free(ctx0);
+        return gf;
+    }
+
     const char * concat_pad = std::getenv("VOICESTUDIO_DEC0_CONCAT_PAD");
     if (concat_pad && std::string(concat_pad) == "1") {
         // Runtime must explicitly upload zeros after graph allocation.
