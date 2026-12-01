@@ -235,6 +235,7 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     for (int i = 0; i < 2; ++i) {
         cur = apply_upsample_block(ctx0, cur, model.upsample[i], i);
+        if (i == 0 && std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY")) ggml_set_name(cur, "a289_upsample_0");
     }
 
     ggml_set_name(cur, "upsample_output");

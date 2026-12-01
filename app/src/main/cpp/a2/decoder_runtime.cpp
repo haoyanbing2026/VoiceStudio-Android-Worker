@@ -532,9 +532,85 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                 return true;
             }, &profile);
     }
+    // A2.28.9: independent probe outside scheduler callbacks.
+    auto health_probe = [&]() -> bool {
+            decoder_stage("A288_HEALTH_ALLOC_BEGIN", n_frames);
+            ggml_init_params hp = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
+            auto * hc = ggml_init(hp);
+            if (!hc) { error_msg = "GPU health context allocation failed"; return false; }
+            auto * hx = ggml_new_tensor_1d(hc, GGML_TYPE_F32, 64);
+            auto * hy = ggml_add(hc, hx, hx);
+            auto * hg = ggml_new_graph_custom(hc, 16, false);
+            ggml_build_forward_expand(hg, hy);
+            auto * hb = ggml_backend_alloc_ctx_tensors_from_buft(hc, ggml_backend_get_default_buffer_type(state.backend));
+            if (!hb) { ggml_free(hc); error_msg = "GPU health buffer allocation failed"; return false; }
+            bool healthy = false;
+            try {
+                float input[64], output[64];
+                std::fill_n(input, 64, 1.25f);
+                decoder_stage("A288_HEALTH_UPLOAD_BEGIN", n_frames);
+                ggml_backend_tensor_set(hx, input, 0, sizeof(input));
+                decoder_stage("A288_HEALTH_COMPUTE_BEGIN", n_frames);
+                auto hs = ggml_backend_graph_compute(state.backend, hg);
+                decoder_stage("A288_HEALTH_COMPUTE_END", static_cast<int>(hs));
+                if (hs == GGML_STATUS_SUCCESS) {
+                    decoder_stage("A288_HEALTH_READ_BEGIN", n_frames);
+                    ggml_backend_tensor_get(hy, output, 0, sizeof(output));
+                    healthy = std::all_of(output, output + 64, [](float v){ return std::isfinite(v) && std::abs(v - 2.5f) < 0.0001f; });
+                    decoder_stage(healthy ? "A288_HEALTH_NUMERIC_OK" : "A288_HEALTH_NUMERIC_FAIL", n_frames);
+                }
+            } catch (...) {
+                decoder_stage("A288_HEALTH_EXCEPTION", n_frames);
+                ggml_backend_buffer_free(hb);
+                ggml_free(hc);
+                throw;
+            }
+            ggml_backend_buffer_free(hb);
+            ggml_free(hc);
+            return healthy;
+
+    };
     ggml_status compute_status;
     try {
-        compute_status = ggml_backend_sched_graph_compute(state.sched, gf);
+        if (graph_a_gpu_output) {
+            if (profiling) ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
+            const int count = ggml_graph_n_nodes(gf);
+            for (int i = 0; i < count; ++i) {
+                if (ggml_backend_sched_get_tensor_backend(state.sched, ggml_graph_node(gf, i)) != state.backend) {
+                    error_msg = "A289 requires single GPU placement";
+                    return false;
+                }
+            }
+            ggml_backend_sched_synchronize(state.sched);
+            decoder_stage("A289_BASELINE", n_frames);
+            if (!health_probe()) { error_msg = "A289 baseline failed"; return false; }
+            int begin = 0;
+            compute_status = GGML_STATUS_SUCCESS;
+            for (int i = 0; i < count; ++i) {
+                auto * t = ggml_graph_node(gf, i);
+                const bool boundary = !std::strcmp(t->name, "vq_output") ||
+                    !std::strcmp(t->name, "pre_conv_output") ||
+                    !std::strcmp(t->name, "pre_tfm_output") ||
+                    !std::strcmp(t->name, "a289_upsample_0") || i == count - 1;
+                if (!boundary) continue;
+                if (profile.path) {
+                    if (FILE * f = std::fopen(profile.path, "a")) {
+                        std::fprintf(f, "A289_SLICE_BEGIN name=%s first=%d last=%d\n", t->name, begin, i);
+                        std::fclose(f);
+                    }
+                }
+                auto view = ggml_graph_view(gf, begin, i + 1);
+                compute_status = ggml_backend_graph_compute(state.backend, &view);
+                if (compute_status != GGML_STATUS_SUCCESS) break;
+                ggml_backend_synchronize(state.backend);
+                decoder_stage("A289_SLICE_COMPUTE_END", i);
+                if (!health_probe()) { error_msg = "A289 stage health failed"; return false; }
+                decoder_stage("A289_SLICE_HEALTH_OK", i);
+                begin = i + 1;
+            }
+        } else {
+            compute_status = ggml_backend_sched_graph_compute(state.sched, gf);
+        }
     } catch (const std::exception & e) {
         if (profiling) ggml_backend_sched_set_eval_callback(state.sched, nullptr, nullptr);
         error_msg = std::string("Decoder graph exception: ") + e.what();
@@ -648,43 +724,6 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
         ggml_tensor * snapshot = audio_tensor;
         decoder_stage("A287_GRAPH_A_LIVE_OUTPUT", snapshot_ok ? static_cast<int>(ggml_nbytes(snapshot)) : 0);
         ggml_backend_sched_synchronize(state.sched);
-        // A2.28.8: independent GPU health probe, with no Graph A data dependency.
-        if (snapshot_ok) {
-            decoder_stage("A288_HEALTH_ALLOC_BEGIN", n_frames);
-            ggml_init_params hp = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
-            auto * hc = ggml_init(hp);
-            if (!hc) { error_msg = "GPU health context allocation failed"; return false; }
-            auto * hx = ggml_new_tensor_1d(hc, GGML_TYPE_F32, 64);
-            auto * hy = ggml_add(hc, hx, hx);
-            auto * hg = ggml_new_graph_custom(hc, 16, false);
-            ggml_build_forward_expand(hg, hy);
-            auto * hb = ggml_backend_alloc_ctx_tensors_from_buft(hc, ggml_backend_get_default_buffer_type(state.backend));
-            if (!hb) { ggml_free(hc); error_msg = "GPU health buffer allocation failed"; return false; }
-            bool healthy = false;
-            try {
-                float input[64], output[64];
-                std::fill_n(input, 64, 1.25f);
-                decoder_stage("A288_HEALTH_UPLOAD_BEGIN", n_frames);
-                ggml_backend_tensor_set(hx, input, 0, sizeof(input));
-                decoder_stage("A288_HEALTH_COMPUTE_BEGIN", n_frames);
-                auto hs = ggml_backend_graph_compute(state.backend, hg);
-                decoder_stage("A288_HEALTH_COMPUTE_END", static_cast<int>(hs));
-                if (hs == GGML_STATUS_SUCCESS) {
-                    decoder_stage("A288_HEALTH_READ_BEGIN", n_frames);
-                    ggml_backend_tensor_get(hy, output, 0, sizeof(output));
-                    healthy = std::all_of(output, output + 64, [](float v){ return std::isfinite(v) && std::abs(v - 2.5f) < 0.0001f; });
-                    decoder_stage(healthy ? "A288_HEALTH_NUMERIC_OK" : "A288_HEALTH_NUMERIC_FAIL", n_frames);
-                }
-            } catch (...) {
-                decoder_stage("A288_HEALTH_EXCEPTION", n_frames);
-                ggml_backend_buffer_free(hb);
-                ggml_free(hc);
-                throw;
-            }
-            ggml_backend_buffer_free(hb);
-            ggml_free(hc);
-            if (!healthy) { error_msg = "Independent GPU health probe failed"; return false; }
-        }
         // A2.27.4c: optional second graph, fed only from the independently
         // allocated GPU snapshot. No CPU latent staging and no PCM output.
         bool graph_b_ok = false;
