@@ -2585,9 +2585,29 @@ class MainActivity : ComponentActivity() {
         setContent {
             QwenTtsTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    QwenTtsApp()
+                    // Studio is retained for engineering diagnostics, not exposed in Worker mode.
+                    if (ENABLE_STUDIO_DIAGNOSTICS) QwenTtsApp()
+                    else WorkerOnlyApp()
                 }
             }
+        }
+    }
+}
+
+// Explicit build-time unlock: re-enable only for a dedicated Studio test build.
+private const val ENABLE_STUDIO_DIAGNOSTICS = false
+
+@Composable
+private fun WorkerOnlyApp() {
+    Scaffold { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding)
+                .verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("VoiceStudio Worker", style = MaterialTheme.typography.headlineSmall)
+            Text("Android · P3", style = MaterialTheme.typography.bodyMedium)
+            P3DiagnosticPanel()
         }
     }
 }
