@@ -1,0 +1,164 @@
+package com.qwen.tts.android
+
+import android.content.Context
+import android.system.Os
+import com.qwen.tts.studio.engine.QwenEngine
+import com.qwen.tts.studio.p3.P3TaskRunner
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * Service-owned engine for Worker-only builds. All methods must be called on
+ * the same serial executor; never instantiate alongside an active Studio.
+ * Native device loss quarantines the engine until process restart.
+ */
+internal class P3ResidentRuntime(
+    context: Context,
+    private val modelDir: File,
+    private val talkerName: String,
+    private val tokenizerName: String,
+    private val onProgress: (Int, Int) -> Unit = { _, _ -> },
+) : P3TaskRunner.Runtime, AutoCloseable {
+    private val files = context.applicationContext.filesDir
+    private var engine: QwenEngine? = null
+    private var modelDigests: List<Pair<String, ByteArray>>? = null
+    private var owner: Thread? = null
+    private var poisoned = false
+    private var closed = false
+
+    private fun requireOwner() {
+        val current = Thread.currentThread()
+        if (owner == null) owner = current
+        check(owner === current) { "Resident engine requires serial owner thread" }
+    }
+
+    private fun digests(): List<Pair<String, ByteArray>> =
+        modelDigests ?: listOf(tokenizerName, talkerName).map { name ->
+            val file = File(modelDir, name)
+            require(file.isFile && file.length() > 0) { "Missing model: $name" }
+            val size = file.length()
+            val modified = file.lastModified()
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            check(file.length() == size && file.lastModified() == modified)
+            name to digest.digest()
+        }.also { modelDigests = it }
+
+    private fun load(): QwenEngine {
+        engine?.let { return it }
+        digests()
+        val native = QwenEngine()
+        engine = native
+        try {
+            check(native.setBackendPreference(QwenEngine.BACKEND_AUTO))
+            val cores = Runtime.getRuntime().availableProcessors()
+            native.setCpuThreads(if (cores >= 8) 6 else if (cores >= 4) 4 else cores.coerceAtLeast(1))
+            Os.setenv("VOICESTUDIO_GENERATION_THREADS", "0", true)
+            Os.setenv("VOICESTUDIO_PREDICTOR_THREADS", "4", true)
+            Os.setenv("VOICESTUDIO_DECODER_THREADS", "0", true)
+            for (key in listOf("CPU_QKV", "CPU_FFN", "GRAPH_REUSE", "CPU_VIEW_ELISION", "NUMERIC_AUDIT"))
+                Os.setenv("VOICESTUDIO_PREDICTOR_" + key,
+                    if (key == "CPU_QKV" || key == "CPU_FFN") "1" else "0", true)
+            for (key in listOf("QKV", "FFN", "SOFTMAX"))
+                Os.setenv("VOICESTUDIO_PREDICTOR_FUSED_" + key, "0", true)
+            check(native.loadModels(modelDir.absolutePath, talkerName)) {
+                native.getLastError() ?: "Native model load failed"
+            }
+            native.setProgressCallback { frames, max -> runCatching { onProgress(frames, max) }; Unit }
+            return native
+        } catch (e: Exception) {
+            markLost(e.message.orEmpty())
+            if (!poisoned) native.close()
+            engine = null
+            throw e
+        }
+    }
+
+    private fun markLost(value: String) {
+        if (value.contains("DeviceLost", true) || value.contains("VK_ERROR_DEVICE_LOST", true)) {
+            poisoned = true
+            processPoisoned = true
+        }
+    }
+
+    private fun prompt(native: QwenEngine, request: P3TaskRunner.Request): File {
+        val transcript = request.reference.text.readText(Charsets.UTF_8).trim()
+        require(transcript.isNotBlank())
+        val digest = MessageDigest.getInstance("SHA-256")
+        request.reference.audio.inputStream().use { input ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        digest.update(0.toByte())
+        digest.update(transcript.toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update("4562731:icl-cache-v5-restored-speaker".toByteArray(Charsets.UTF_8))
+        for ((name, hash) in digests()) {
+            digest.update(0.toByte())
+            digest.update(name.toByteArray(Charsets.UTF_8))
+            digest.update(0.toByte())
+            digest.update(hash)
+        }
+        val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        val dir = File(files, "a1-prompts").apply { mkdirs() }
+        val target = File(dir, "$key.json")
+        if (target.isFile && target.length() > 0) return target
+        val temp = File.createTempFile("p3-prompt-", ".json", dir)
+        try {
+            check(native.extractIclPrompt(request.reference.audio.absolutePath, transcript, temp.absolutePath)) {
+                native.getLastError() ?: "ICL extraction failed"
+            }
+            check(temp.length() > 0 && temp.renameTo(target))
+            return target
+        } finally { temp.delete() }
+    }
+
+    override fun synthesize(request: P3TaskRunner.Request): P3TaskRunner.Output {
+        requireOwner()
+        check(!closed && !poisoned && !processPoisoned) { "Resident runtime unavailable; restart after DeviceLost" }
+        val dir = File(files, "p3-diagnostics").apply { mkdirs() }
+        val trace = File.createTempFile("resident-", ".stages", dir)
+        val policy = stagedDecoderPolicy() + ("VOICESTUDIO_DECODER_TRACE" to trace.absolutePath)
+        val previous = policy.keys.associateWith { Os.getenv(it) }
+        try {
+            val native = load()
+            val prompt = prompt(native, request)
+            policy.forEach { (key, value) -> Os.setenv(key, value, true) }
+            val result = native.synthesizeIcl(request.text, prompt.absolutePath, request.params)
+            markLost(result.errorMsg.orEmpty())
+            trace.useLines { lines -> lines.forEach { markLost(it) } }
+            check(!poisoned) { "Vulkan DeviceLost; restart app" }
+            return P3TaskRunner.Output(result, native.getIclTermination())
+        } catch (e: Exception) {
+            markLost(e.message.orEmpty())
+            throw e
+        } finally {
+            previous.forEach { (key, value) ->
+                if (value == null) Os.unsetenv(key) else Os.setenv(key, value, true)
+            }
+        }
+    }
+
+    override fun close() {
+        requireOwner()
+        if (closed) return
+        closed = true
+        if (!poisoned && !processPoisoned) engine?.close()
+        engine = null
+    }
+
+    companion object {
+        @Volatile private var processPoisoned = false
+    }
+}
