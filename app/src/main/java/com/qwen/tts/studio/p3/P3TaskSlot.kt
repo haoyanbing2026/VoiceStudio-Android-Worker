@@ -17,7 +17,7 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
     )
 
     private var active: Ticket? = null
-    private var lastFinishedAttempt: Pair<String, String>? = null
+    private val finishedAttempts = LinkedHashSet<Pair<String, String>>()
 
     @Synchronized
     fun reserve(task: P3ClaimedTask): Ticket {
@@ -26,7 +26,7 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
             task.leaseToken.isNotBlank() && task.attemptNo > 0) { "Missing attempt identity" }
         require(task.backend == profile.backend && task.modelId == profile.modelId &&
             task.modelFingerprint == profile.modelFingerprint) { "Task model identity mismatch" }
-        require(lastFinishedAttempt != (task.taskId to task.attemptId)) { "Repeated completed attempt" }
+        require((task.taskId to task.attemptId) !in finishedAttempts) { "Repeated completed attempt" }
         val payload = org.json.JSONObject(task.payload.toString())
         if (profile.backend == "android_gguf") {
             val cfg = payload.getJSONObject("generation_config")
@@ -57,7 +57,10 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
     @Synchronized
     fun release(ticket: Ticket, acknowledged: Boolean) {
         check(active === ticket) { "Cannot release another attempt" }
-        if (acknowledged) lastFinishedAttempt = ticket.task.taskId to ticket.task.attemptId
+        if (acknowledged) {
+            finishedAttempts.add(ticket.task.taskId to ticket.task.attemptId)
+            if (finishedAttempts.size > 256) finishedAttempts.remove(finishedAttempts.first())
+        }
         active = null
     }
 

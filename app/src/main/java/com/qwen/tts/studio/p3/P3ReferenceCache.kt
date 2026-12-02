@@ -11,20 +11,27 @@ import java.security.MessageDigest
  * A failed or interrupted transfer never publishes a cache entry.
  */
 class P3ReferenceCache(private val root: File) {
-    init { require(root.isDirectory || root.mkdirs()) { "Cannot create reference cache" } }
+    init {
+        require(root.isDirectory || root.mkdirs()) { "Cannot create reference cache" }
+        // Only abandoned partial files are removed; valid content-addressed entries survive.
+        val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        root.listFiles()?.filter { it.isFile && it.name.startsWith("reference-") &&
+            it.name.endsWith(".partial") && it.lastModified() < cutoff }?.forEach { it.delete() }
+    }
 
     @Synchronized
     fun find(sha256: String, kind: String = "audio"): File? {
         val target = target(sha256, kind)
         if (!target.isFile) return null
-        if (digest(target) == sha256) return target
+        if (target.length() in 1L..MAX_REFERENCE_BYTES && digest(target) == sha256) return target
         if (!target.delete()) throw IllegalStateException("Cannot remove invalid cached reference")
         return null
     }
 
     @Synchronized
-    fun store(sha256: String, kind: String = "audio", openStream: () -> InputStream): File {
-        find(sha256, kind)?.let { return it }
+    fun store(sha256: String, kind: String = "audio", checkCurrent: () -> Unit = {}, openStream: () -> InputStream): File {
+        checkCurrent()
+        find(sha256, kind)?.let { checkCurrent(); return it }
         val target = target(sha256, kind)
         val temp = File.createTempFile("reference-", ".partial", root)
         try {
@@ -35,6 +42,7 @@ class P3ReferenceCache(private val root: File) {
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Reference transfer interrupted")
+                        checkCurrent()
                         val count = input.read(buffer)
                         if (count < 0) break
                         if (count == 0) continue
@@ -46,6 +54,7 @@ class P3ReferenceCache(private val root: File) {
                     output.fd.sync()
                 }
             }
+            checkCurrent()
             require(size > 0 && hex(hash.digest()) == sha256) { "Reference SHA-256 mismatch" }
             check(temp.renameTo(target)) { "Cannot publish reference cache entry" }
             return target

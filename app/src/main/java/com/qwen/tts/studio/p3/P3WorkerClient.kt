@@ -115,12 +115,13 @@ class P3WorkerClient(
 
     /** Uses the existing P3 binary reference protocol; unchanged files never download. */
     fun ensureReference(referenceId: String, audioSha256: String, textSha256: String,
-                        cache: P3ReferenceCache): P3ReferenceFiles {
+                        cache: P3ReferenceCache, checkCurrent: () -> Unit = {}): P3ReferenceFiles {
         require(referenceId.isNotBlank())
         require(audioSha256.matches(Regex("[0-9a-f]{64}")) &&
             textSha256.matches(Regex("[0-9a-f]{64}")))
         fun get(kind: String, expected: String): java.io.File {
-            cache.find(expected, kind)?.let { return it }
+            checkCurrent()
+            cache.find(expected, kind)?.let { checkCurrent(); return it }
             check(Looper.myLooper() != Looper.getMainLooper()) { "Reference download must run off main thread" }
             val query = listOf("reference_id" to referenceId, "kind" to kind,
                 "audio_sha256" to audioSha256, "text_sha256" to textSha256)
@@ -140,7 +141,8 @@ class P3WorkerClient(
                 if (status !in 200..299) throw P3WorkerException("Reference download HTTP " + status, status)
                 if (connection.getHeaderField("X-Content-SHA256") != expected)
                     throw P3WorkerException("Reference response hash mismatch")
-                return cache.store(expected, kind) { connection.inputStream }
+                checkCurrent()
+                return cache.store(expected, kind, checkCurrent) { connection.inputStream }
             } finally {
                 connection.disconnect()
             }

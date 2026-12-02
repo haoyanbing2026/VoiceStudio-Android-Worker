@@ -61,7 +61,7 @@ class P3TaskRunner(
             val params = profile.paramsForTask(current)
             phase("REFERENCE")
             val reference = client.ensureReference(ticket.referenceId, ticket.audioSha256,
-                ticket.textSha256, cache)
+                ticket.textSha256, cache) { slot.requireCurrent(ticket) }
             slot.requireCurrent(ticket)
             phase("SYNTHESIZING")
             val output = runtime.synthesize(Request(current.payload.getString("text"), reference, params))
