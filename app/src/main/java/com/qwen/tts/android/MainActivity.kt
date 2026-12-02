@@ -3714,11 +3714,37 @@ private fun P3WorkerPanel() {
         }
     }
 
+    val batteryOptimizationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        if (!power.isIgnoringBatteryOptimizations(context.packageName)) {
+            message = "系统电池优化仍开启；将尝试启动，但息屏后台运行可能受限。"
+        }
+        startWorker()
+    }
+
+    val continueStart: () -> Unit = {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+            !power.isIgnoringBatteryOptimizations(context.packageName)) {
+            try {
+                batteryOptimizationLauncher.launch(
+                    android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        .setData(Uri.parse("package:${context.packageName}"))
+                )
+            } catch (e: Exception) {
+                message = "无法打开电池优化设置，请在系统设置中将 VoiceStudio Worker 设为不优化。"
+                startWorker()
+            }
+        } else startWorker()
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startWorker()
-        else message = "需要允许通知权限，才能显示驻留状态图标。"
+        if (!granted) message = "通知权限未允许，状态栏图标可能无法显示。"
+        continueStart()
     }
 
     fun requestStart() {
@@ -3733,7 +3759,7 @@ private fun P3WorkerPanel() {
             PackageManager.PERMISSION_GRANTED) {
             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            startWorker()
+            continueStart()
         }
     }
 
@@ -3743,9 +3769,10 @@ private fun P3WorkerPanel() {
             if (android.os.Build.VERSION.SDK_INT < 33 ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED) {
-                startWorker()
+                continueStart()
             } else {
                 message = "请允许通知权限，以显示后台驻留状态。"
+                continueStart()
             }
         }
     }
@@ -3813,6 +3840,13 @@ private fun P3WorkerPanel() {
                 style = MaterialTheme.typography.bodySmall)
             if (live.lastError.isNotBlank()) {
                 Text("最近状态：${live.lastError}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (android.os.Build.MANUFACTURER.contains("HUAWEI", ignoreCase = true) ||
+                android.os.Build.MANUFACTURER.contains("HONOR", ignoreCase = true)) {
+                Text(
+                    "华为后台保护：手机管家 > 应用启动管理 > VoiceStudio Worker，关闭自动管理并开启自动启动、关联启动、后台运行；再将应用加入最近任务锁定，并开启“休眠时保持网络连接”。",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
         }
