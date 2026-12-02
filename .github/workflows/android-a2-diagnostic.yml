@@ -1,4 +1,5 @@
 name: Android A2 Diagnostic Build
+# Release-gate validator regression tests are mandatory in this workflow.
 
 on:
   push:
