@@ -3676,6 +3676,12 @@ private fun P3DiagnosticPanel() {
     var node by remember { mutableStateOf(prefs.getString("node", "android-worker-01") ?: "android-worker-01") }
     var token by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
+    val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        message = if (granted) "Notification permission granted; start Worker."
+            else "Status bar icon requires notification permission. Enable it in Android settings."
+    }
     val service = com.qwen.tts.studio.p3.P3HealthService::class.java
     val actions = com.qwen.tts.studio.p3.P3HealthService.Companion
     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -3689,6 +3695,13 @@ private fun P3DiagnosticPanel() {
             OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Bearer token") },
                 singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth())
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                OutlinedButton(onClick = {
+                    notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                }, modifier = Modifier.fillMaxWidth()) { Text("Enable status bar notification") }
+            }
             Button(onClick = {
                 try {
                     com.qwen.tts.studio.p3.P3WorkerClient(url, token, node)

@@ -61,13 +61,32 @@ class P3HealthService : Service() {
     }
 
     private fun notification(status: String): Notification {
+        val icon = when (status) {
+            "REACHABLE", "REGISTERED" -> com.qwen.tts.android.R.drawable.ic_p3_online
+            "RETRYING" -> com.qwen.tts.android.R.drawable.ic_p3_retry
+            else -> com.qwen.tts.android.R.drawable.ic_p3_connecting
+        }
+        val description = when (status) {
+            "REACHABLE" -> "Coordinator reachable · health check only"
+            "REGISTERED" -> "Registered · diagnostic"
+            "RETRYING" -> "Disconnected · reconnecting"
+            else -> "Connecting to coordinator"
+        }
+        val open = PendingIntent.getActivity(this, 2,
+            Intent(this, com.qwen.tts.android.MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 1,
             Intent(this, P3HealthService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("VoiceStudio P3 health diagnostic")
-            .setContentText(status)
+            .setSmallIcon(icon)
+            .setContentTitle("VoiceStudio Worker")
+            .setContentText(description)
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
