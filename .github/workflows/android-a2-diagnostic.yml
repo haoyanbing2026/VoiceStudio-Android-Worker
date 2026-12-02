@@ -124,6 +124,8 @@ jobs:
       - name: Run Android P3 protocol unit tests
         shell: bash
         run: |
+          set -euo pipefail
+          chmod +x ./gradlew
           set -o pipefail
           ./gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee artifacts/p3-protocol-tests.log
 
@@ -199,6 +201,7 @@ jobs:
             artifacts/build-identity.txt
             artifacts/gradle-build.log
             artifacts/predictor-self-tests.log
+            artifacts/p3-protocol-tests.log
           if-no-files-found: warn
           retention-days: 14
 
