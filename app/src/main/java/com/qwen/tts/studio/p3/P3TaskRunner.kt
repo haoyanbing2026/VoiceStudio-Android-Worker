@@ -15,6 +15,7 @@ class P3TaskRunner(
     private val cache: P3ReferenceCache,
     private val slot: P3TaskSlot,
     private val runtime: Runtime,
+    private val taskWakeLock: P3TaskWakeLock? = null,
 ) {
     interface Runtime {
         fun synthesize(request: Request): Output
@@ -52,6 +53,7 @@ class P3TaskRunner(
         val ticket = slot.reserve(task)
         var acknowledged = false
         try {
+            taskWakeLock?.acquire()
             val current = ticket.task
             val profile = P3SamplingProfile.fromTask(current)
             val params = profile.paramsForTask(current)
@@ -76,7 +78,8 @@ class P3TaskRunner(
             }
             return result
         } finally {
-            slot.release(ticket, acknowledged = acknowledged)
+            try { taskWakeLock?.close() }
+            finally { slot.release(ticket, acknowledged = acknowledged) }
         }
     }
 
