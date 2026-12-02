@@ -149,10 +149,16 @@ class P3WorkerClient(
         if (!response.has("enabled") || !response.has("update_state")) {
             throw IllegalStateException("P3 node control response is incomplete")
         }
+        val updateValue = response.opt("update_version")
+        val updateVersion = if (updateValue == null || updateValue === JSONObject.NULL) {
+            null
+        } else {
+            updateValue.toString().takeIf { it.isNotBlank() }
+        }
         return P3NodeControl(
             enabled = response.optBoolean("enabled", false),
             updateState = response.optString("update_state", "unknown"),
-            updateVersion = response.optString("update_version").takeIf { it.isNotBlank() },
+            updateVersion = updateVersion,
             raw = response,
         )
     }
