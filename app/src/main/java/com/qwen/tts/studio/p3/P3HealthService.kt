@@ -38,7 +38,7 @@ class P3HealthService : Service() {
             handler.postDelayed(this, 1000L)
         }
     }
-    private val reconnect = Runnable {
+    private val reconnect: Runnable = Runnable {
         if (stopping || !P3WorkerSettings.load(this).enabled) {
             stopSelf()
         } else {
@@ -193,10 +193,11 @@ class P3HealthService : Service() {
 
     private fun ensureForeground() {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "VoiceStudio Worker", NotificationManager.IMPORTANCE_LOW)
-                .setDescription("Persistent status for the VoiceStudio synthesis Worker")
+        val channel = NotificationChannel(
+            CHANNEL_ID, "VoiceStudio Worker", NotificationManager.IMPORTANCE_LOW
         )
+        channel.description = "Persistent status for the VoiceStudio synthesis Worker"
+        manager.createNotificationChannel(channel)
         startForeground(
             NOTIFICATION_ID,
             notification("CONNECTING"),
