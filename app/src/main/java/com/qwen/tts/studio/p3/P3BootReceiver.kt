@@ -8,6 +8,8 @@ import android.util.Log
 
 /** Restores the user-enabled Worker after device reboot or app replacement. */
 class P3BootReceiver : BroadcastReceiver() {
+    companion object { private const val TAG = "P3BootReceiver" }
+
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
