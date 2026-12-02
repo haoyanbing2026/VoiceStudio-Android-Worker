@@ -69,7 +69,22 @@ class P3TaskRunner(
             val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination, output.samplingEvidence)
             val samples = requireNotNull(output.result.audio) { "Missing synthesized audio" }
             val wav = pcm16Wav(samples, output.result.sampleRate)
-            receipt.put("task_id", current.taskId)
+            val payload = current.payload
+            val textHash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(payload.getString("text").toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+            receipt.put("project_id", payload.getString("project_id"))
+                .put("reference_id", ticket.referenceId)
+                .put("text_sha256", textHash)
+                .put("backend", current.backend)
+                .put("model_id", current.modelId)
+                .put("model_fingerprint", current.modelFingerprint)
+                .put("sample_rate", output.result.sampleRate)
+                .put("frames", samples.size)
+                .put("timeout_seconds", current.timeoutSeconds)
+                .put("engine_reference_text_sha256",
+                    payload.getJSONObject("generation_config").optString("engine_reference_text_sha256"))
+                .put("task_id", current.taskId)
                 .put("attempt_id", current.attemptId)
                 .put("attempt_no", current.attemptNo)
                 .put("reference_audio_sha256", ticket.audioSha256)
