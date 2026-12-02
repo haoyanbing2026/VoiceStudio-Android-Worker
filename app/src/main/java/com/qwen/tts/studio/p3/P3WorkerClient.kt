@@ -85,7 +85,7 @@ class P3HttpException(
 class P3WorkerClient(
     baseUrl: String,
     private val bearerToken: String,
-    private val nodeId: String,
+    val nodeId: String,
     private val profile: P3WorkerProfile,
     private val activeLimit: Int = 1,
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
