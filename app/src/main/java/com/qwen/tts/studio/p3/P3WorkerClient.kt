@@ -24,7 +24,15 @@ class P3WorkerClient(
     private val base = baseUrl.trim().trimEnd('/')
 
     init {
-        require(base.startsWith("https://") || base.startsWith("http://")) { "Invalid P3 URL" }
+        val endpoint = try { URL(base) } catch (_: Exception) {
+            throw IllegalArgumentException("Invalid P3 URL")
+        }
+        require(endpoint.protocol in setOf("http", "https") &&
+            endpoint.host.isNotBlank() && endpoint.userInfo == null &&
+            endpoint.query == null && endpoint.ref == null &&
+            endpoint.path.isEmpty() && (endpoint.port == -1 || endpoint.port in 1..65535)) {
+            "P3 URL must be a server origin without credentials, path or query"
+        }
         require(bearerToken.isNotBlank() && !bearerToken.contains('\n') && !bearerToken.contains('\r')) {
             "Invalid P3 bearer token"
         }
@@ -99,6 +107,7 @@ class P3WorkerClient(
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs
             useCaches = false
+            instanceFollowRedirects = false
             setRequestProperty("Authorization", "Bearer $bearerToken")
             setRequestProperty("Accept", "application/json")
             if (body != null) {
@@ -111,6 +120,7 @@ class P3WorkerClient(
                 connection.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
             }
             val status = connection.responseCode
+            if (status in 300..399) throw P3WorkerException("P3 redirect rejected", status)
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val bytes = stream?.use { input ->
                 val output = ByteArrayOutputStream()
