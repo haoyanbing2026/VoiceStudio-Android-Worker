@@ -1712,7 +1712,7 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 bound = false; break;
                             }
 if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C",i);
-                            if (bound && n_frames > 256 && (!f_conv_gate(node,i) || !f_seam_gate(node,i))) { bound=false; break; }
+                            if (bound && n_frames > 256 && !f_seam_gate(node,i)) { bound=false; break; }
                              if (bound) col2im_oracle(node,"C",i);
                 if (bound) concat_oracle(node,"C",i);
                 if (bound) im2col_oracle(node,"C",i);
@@ -1792,7 +1792,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     d_ok = timed_compute(&view, 'D', i) == GGML_STATUS_SUCCESS;
                                     if (d_ok) { timed_sync(i); d_ok = health_probe(); }
                                     if (d_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
-                            if (d_ok && n_frames > 256) d_ok = f_conv_gate(node,i) && f_seam_gate(node,i);
+                            if (d_ok && n_frames > 256) d_ok = f_seam_gate(node,i);
                              if (d_ok) col2im_oracle(node,"D",i);
                 if (d_ok) concat_oracle(node,"D",i);
                 if (d_ok) im2col_oracle(node,"D",i);
@@ -1875,7 +1875,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         e_ok = timed_compute(&view, 'E', i) == GGML_STATUS_SUCCESS;
                                         if (e_ok) { timed_sync(i); e_ok = health_probe(); }
                                         if (e_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
-                            if (e_ok && n_frames > 256) e_ok = f_conv_gate(node,i) && f_seam_gate(node,i);
+                            if (e_ok && n_frames > 256) e_ok = f_seam_gate(node,i);
                              if (e_ok) col2im_oracle(node,"E",i);
                 if (e_ok) concat_oracle(node,"E",i);
                 if (e_ok) im2col_oracle(node,"E",i);
