@@ -1712,21 +1712,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 // Hybrid keeps the existing generation backend; only the decoder is staged.
                                 val stagedGpu = request.selectedBackendId == "hybrid"
-                                val decoderPolicy = mapOf(
-                                    "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
-                                    "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
-                                    "VOICESTUDIO_DECODER_F_SPLIT" to "1",
-                                    "VOICESTUDIO_DECODER_F_TIME_TILED" to "1",
-                                    "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
-                                    "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
-                                    "VOICESTUDIO_DECODER_PROFILE" to "1",
-                                    "VOICESTUDIO_DECODER_DEEP_AUDIT" to "0",
-                                    "VOICESTUDIO_DECODER_SKIP_LATENT_COPY" to "0",
-                                    "VOICESTUDIO_DECODER_CPU_OP" to "",
-                                    "VOICESTUDIO_DECODER_PREFIX_ONLY" to "0",
-                                    "VOICESTUDIO_DEC0_CONCAT_PAD" to "0",
-                                    "VOICESTUDIO_DEC0_CHUNK" to "0",
-                                )
+                                val decoderPolicy = stagedDecoderPolicy()
                                 val previousPolicy = decoderPolicy.keys.associateWith { android.system.Os.getenv(it) }
                                 val outcome = try {
                                     audit.put("decoder_policy", if (stagedGpu) "staged_gpu_fast" else "legacy")
@@ -2125,6 +2111,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
     }
+
+    private fun stagedDecoderPolicy() = mapOf(
+        "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
+        "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
+        "VOICESTUDIO_DECODER_F_SPLIT" to "1",
+        "VOICESTUDIO_DECODER_F_TIME_TILED" to "1",
+        "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
+        "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
+        "VOICESTUDIO_DECODER_PROFILE" to "1",
+        "VOICESTUDIO_DECODER_DEEP_AUDIT" to "0",
+        "VOICESTUDIO_DECODER_SKIP_LATENT_COPY" to "0",
+        "VOICESTUDIO_DECODER_CPU_OP" to "",
+        "VOICESTUDIO_DECODER_PREFIX_ONLY" to "0",
+        "VOICESTUDIO_DEC0_CONCAT_PAD" to "0",
+        "VOICESTUDIO_DEC0_CHUNK" to "0",
+    )
 
     private fun ensureEngineLoaded(variant: ModelVariant): QwenEngine {
         check(!nativeDeviceLost) { "Vulkan device lost; restart app before further inference" }
