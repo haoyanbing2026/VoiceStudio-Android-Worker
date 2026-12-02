@@ -27,7 +27,7 @@ class P3WorkerTaskRunner(
     fun runOnce(): P3TaskRunResult {
         val raw = client.claim() ?: return P3TaskRunResult.Idle
         val task = try {
-            P3TaskParser.parse(raw, raw.optString("node_id"), profile)
+            P3TaskParser.parse(raw, client.nodeId, profile)
         } catch (error: Exception) {
             val taskId = raw.optString("task_id").takeIf { it.isNotBlank() }
             val attemptId = raw.optString("attempt_id").takeIf { it.isNotBlank() }
