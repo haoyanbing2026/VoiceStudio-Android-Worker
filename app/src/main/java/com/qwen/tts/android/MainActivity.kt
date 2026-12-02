@@ -99,6 +99,7 @@ import com.qwen.tts.android.data.db.QwenDatabase
 import com.qwen.tts.android.data.db.VoiceProfileEntity
 import com.qwen.tts.android.ui.theme.QwenTtsTheme
 import com.qwen.tts.studio.engine.QwenEngine
+import com.qwen.tts.studio.p3.P3LabPanel
 import java.io.File
 import java.io.OutputStream
 import java.net.HttpURLConnection
@@ -2917,11 +2918,14 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (tab in listOf("Models", "Performance", "Maintenance")) {
+            for (tab in listOf("Models", "Performance", "Maintenance", "P3 Lab")) {
                 FilterChip(selected = section == tab, onClick = { section = tab }, label = { Text(tab) })
             }
         }
         when (section) {
+            "P3 Lab" -> {
+                P3LabPanel()
+            }
             "Models" -> {
         ModelPanel(
             state = state,
