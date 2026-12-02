@@ -3676,6 +3676,7 @@ private fun P3DiagnosticPanel() {
     var url by remember { mutableStateOf(prefs.getString("url", "") ?: "") }
     var node by remember { mutableStateOf(prefs.getString("node", "android-worker-01") ?: "android-worker-01") }
     var token by remember { mutableStateOf("") }
+    var fingerprint by remember { mutableStateOf(prefs.getString("model_fingerprint", "") ?: "") }
     var message by remember { mutableStateOf("") }
     val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
@@ -3704,7 +3705,7 @@ private fun P3DiagnosticPanel() {
             live.lastSuccessEpochMs?.let { time ->
                 Text("最近连接成功：" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)))
             }
-            Text("当前仅检测总控连接，不领取生产任务。HTTP仅用于可信局域网。")
+            Text("隔离联调仅领取诊断任务，不领取生产任务。HTTP仅用于可信局域网。")
             OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Coordinator URL") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = node, onValueChange = { node = it }, label = { Text("Node ID") },
@@ -3736,8 +3737,31 @@ private fun P3DiagnosticPanel() {
                 }
             }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank(),
                 modifier = Modifier.fillMaxWidth()) { Text("Start health diagnostic") }
+            if (!ENABLE_STUDIO_DIAGNOSTICS) {
+                OutlinedTextField(value = fingerprint, onValueChange = { fingerprint = it.trim() },
+                    label = { Text("FP16 model fingerprint (SHA256)") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth())
+                Button(onClick = {
+                    try {
+                        val intent = android.content.Intent(context, service)
+                            .setAction(actions.ACTION_ISOLATED_START)
+                            .putExtra(actions.EXTRA_URL, url.trim())
+                            .putExtra(actions.EXTRA_TOKEN, token)
+                            .putExtra(actions.EXTRA_NODE, node)
+                            .putExtra(actions.EXTRA_FINGERPRINT, fingerprint)
+                        ContextCompat.startForegroundService(context, intent)
+                        prefs.edit().putString("url", url.trim()).putString("node", node)
+                            .putString("model_fingerprint", fingerprint).apply()
+                        token = ""
+                        message = "Isolated synthesis requested."
+                    } catch (e: Exception) { message = "Start failed: " + e.javaClass.simpleName }
+                }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank() &&
+                    fingerprint.matches(Regex("[0-9a-f]{64}")), modifier = Modifier.fillMaxWidth()) {
+                    Text("Start isolated synthesis (FP16)")
+                }
+            }
             OutlinedButton(onClick = {
-                context.stopService(android.content.Intent(context, service))
+                context.startService(android.content.Intent(context, service).setAction(actions.ACTION_STOP))
                 message = "Stop requested."
             }, enabled = running, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker diagnostic") }
             if (message.isNotBlank()) Text(message)

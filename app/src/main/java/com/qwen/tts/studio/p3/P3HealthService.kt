@@ -46,7 +46,7 @@ class P3HealthService : Service() {
             } else stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action != ACTION_START) {
+        if (intent?.action != ACTION_START && intent?.action != ACTION_ISOLATED_START) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -59,6 +59,21 @@ class P3HealthService : Service() {
             )
         } catch (_: IllegalArgumentException) {
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent.action == ACTION_ISOLATED_START) {
+            try {
+                val profile = P3NodeProfile("android_gguf", "f16",
+                    intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty(), "android-arm64",
+                    P3WorkerClient.ANDROID_EXECUTION_CONTRACT, com.qwen.tts.android.BuildConfig.VS_BUILD_COMMIT)
+                startIsolatedSession(client, profile, java.io.File(filesDir, "qwen3-tts-models/f16"),
+                    "qwen-talker-0.6b-base-F16.gguf", "qwen-tokenizer-12hz-F16.gguf") {
+                    it.optString("status") == "completed"
+                }
+            } catch (e: Exception) {
+                shutdown()
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -128,6 +143,12 @@ class P3HealthService : Service() {
             event == "diagnostic_result_acknowledged" || event == "ACKNOWLEDGED" -> "REGISTERED"
             else -> event
         }
+        val phase = when (status) {
+            "RETRYING" -> P3WorkerLifecycle.Phase.RETRYING
+            "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" -> P3WorkerLifecycle.Phase.REGISTERED
+            else -> P3WorkerLifecycle.Phase.CONNECTING
+        }
+        P3WorkerStatus.update(P3WorkerStatus.Snapshot(phase, nodeId))
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(status))
     }
 
@@ -191,6 +212,8 @@ class P3HealthService : Service() {
     }
 
     companion object {
+        const val ACTION_ISOLATED_START = "com.voicestudio.p3.ISOLATED_START"
+        const val EXTRA_FINGERPRINT = "model_fingerprint"
         const val ACTION_START = "com.voicestudio.p3.HEALTH_START"
         const val ACTION_STOP = "com.voicestudio.p3.HEALTH_STOP"
         const val EXTRA_URL = "coordinator_url"
