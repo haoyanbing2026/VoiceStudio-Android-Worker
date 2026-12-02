@@ -28,6 +28,10 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
             task.modelFingerprint == profile.modelFingerprint) { "Task model identity mismatch" }
         require(lastFinishedAttempt != (task.taskId to task.attemptId)) { "Repeated completed attempt" }
         val payload = org.json.JSONObject(task.payload.toString())
+        if (profile.backend == "android_gguf") {
+            val cfg = payload.getJSONObject("generation_config")
+            require(cfg.opt("android_diagnostic") == true) { "Non-diagnostic Android task rejected" }
+        }
         val referenceId = payload.getString("reference_id")
         val audioHash = payload.getString("reference_audio_sha256")
         val textHash = payload.getString("reference_text_sha256")

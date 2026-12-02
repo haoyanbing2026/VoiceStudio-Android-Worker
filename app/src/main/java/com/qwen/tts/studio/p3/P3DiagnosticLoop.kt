@@ -28,7 +28,7 @@ internal class P3DiagnosticLoop(
         val online = AtomicBoolean(false)
         try {
             if (stopRequested.get()) return
-            client.health()
+            client.requireAndroidDiagnosticCoordinator()
             client.register(profile)
             client.heartbeat()
             online.set(true)
@@ -47,6 +47,7 @@ internal class P3DiagnosticLoop(
                     continue
                 }
                 val claimed = try {
+                    client.requireAndroidDiagnosticCoordinator()
                     client.claim()
                 } catch (e: Exception) {
                     event("claim_failed:" + e.javaClass.simpleName)

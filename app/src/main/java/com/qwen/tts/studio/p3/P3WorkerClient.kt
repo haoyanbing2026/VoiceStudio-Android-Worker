@@ -49,8 +49,19 @@ class P3WorkerClient(
         return result
     }
 
+    fun requireAndroidDiagnosticCoordinator() {
+        val capabilities = health().optJSONObject("android_diagnostic")
+            ?: throw P3WorkerException("Coordinator does not advertise Android diagnostics")
+        if (capabilities.opt("enabled") != true ||
+            capabilities.optString("execution_contract") != ANDROID_EXECUTION_CONTRACT ||
+            capabilities.opt("production_qualified") != false) {
+            throw P3WorkerException("Coordinator Android diagnostic contract mismatch")
+        }
+    }
+
     fun register(profile: P3NodeProfile, activeLimit: Int = 1): JSONObject {
         require(activeLimit == 1) { "Initial Android active_limit must be 1" }
+        if (profile.backend == "android_gguf") requireAndroidDiagnosticCoordinator()
         val body = JSONObject()
             .put("node_id", nodeId)
             .put("role", "worker")
@@ -245,7 +256,10 @@ class P3WorkerClient(
         }
     }
 
-    companion object { private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 }
+    companion object {
+        const val ANDROID_EXECUTION_CONTRACT = "qwen3-android-gguf-icl-v1"
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+    }
 }
 
 data class P3NodeProfile(
