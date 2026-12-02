@@ -33,6 +33,11 @@ class P3WorkerClient(
             endpoint.path.isEmpty() && (endpoint.port == -1 || endpoint.port in 1..65535)) {
             "P3 URL must be a server origin without credentials, path or query"
         }
+        if (endpoint.protocol == "http") {
+            require(isPrivateIpv4Literal(endpoint.host)) {
+                "Cleartext P3 coordinator must use a private IPv4 address; use HTTPS for public hosts"
+            }
+        }
         require(bearerToken.isNotBlank() && !bearerToken.contains('\n') && !bearerToken.contains('\r')) {
             "Invalid P3 bearer token"
         }
@@ -287,6 +292,25 @@ class P3WorkerClient(
     companion object {
         const val ANDROID_EXECUTION_CONTRACT = "qwen3-android-gguf-icl-v1"
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+        /** HTTP is limited to literal RFC1918/loopback IPv4 hosts; public coordinators require HTTPS. */
+        private fun isPrivateIpv4Literal(host: String): Boolean {
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            val octets = ArrayList<Int>(4)
+            for (part in parts) {
+                if (part.isEmpty() || part.length > 3 ||
+                    (part.length > 1 && part.startsWith('0'))) return false
+                val value = part.toIntOrNull() ?: return false
+                if (value !in 0..255) return false
+                octets += value
+            }
+            val first = octets[0]
+            val second = octets[1]
+            return first == 10 || first == 127 ||
+                (first == 172 && second in 16..31) ||
+                (first == 192 && second == 168)
+        }
     }
 }
 
