@@ -6,6 +6,8 @@ on:
     paths:
       - 'app/**'
       - 'tools/check_predictor_audit.py'
+      - 'tools/p3_android_sampling.py'
+      - 'tools/test_p3_android_sampling.py'
       - '.github/workflows/android-a2-diagnostic.yml'
   workflow_dispatch:
     inputs:
@@ -66,6 +68,9 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/check_predictor_audit.py --self-test 2>&1 | tee artifacts/predictor-self-tests.log
+
+      - name: Android receipt offline tests
+        run: python3 -m unittest discover -s tools -p test_p3_android_sampling.py -v
 
       - name: Set up Java
         uses: actions/setup-java@v4
