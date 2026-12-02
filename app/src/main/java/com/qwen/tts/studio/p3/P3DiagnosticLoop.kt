@@ -3,6 +3,7 @@ package com.qwen.tts.studio.p3
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CountDownLatch
 
 /**
  * Explicit, isolated integration harness. The owner must use a dedicated test
@@ -19,7 +20,14 @@ internal class P3DiagnosticLoop(
     private val running = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
 
-    fun requestStop() { stopRequested.set(true) }
+    private val stopSignal = CountDownLatch(1)
+
+    fun requestStop() {
+        stopRequested.set(true)
+        stopSignal.countDown()
+    }
+
+    private fun pause(ms: Long): Boolean = !stopSignal.await(ms, TimeUnit.MILLISECONDS)
 
     /** Run on an owned background thread; stop is graceful, not JNI interruption. */
     fun run() {
@@ -27,35 +35,53 @@ internal class P3DiagnosticLoop(
         val heartbeat = Executors.newSingleThreadScheduledExecutor()
         val online = AtomicBoolean(false)
         try {
-            if (stopRequested.get()) return
-            client.requireAndroidDiagnosticCoordinator()
-            client.register(profile)
-            client.heartbeat()
-            online.set(true)
-            heartbeat.scheduleWithFixedDelay({
+            var retryMs = 2000L
+            while (!stopRequested.get()) {
                 try {
-                    client.heartbeatOrRegister(profile)
+                    client.register(profile)
+                    if (stopRequested.get()) return
+                    client.heartbeat()
                     online.set(true)
+                    event("REGISTERED")
+                    break
                 } catch (e: Exception) {
-                    online.set(false)
                     event("heartbeat_failed:" + e.javaClass.simpleName)
+                    if (!pause(retryMs)) return
+                    retryMs = (retryMs * 2).coerceAtMost(60_000L)
+                }
+            }
+            if (stopRequested.get()) return
+            heartbeat.scheduleWithFixedDelay({
+                if (!stopRequested.get()) {
+                    try {
+                        val status = client.heartbeatOrRegister(profile)
+                        if (!stopRequested.get()) {
+                            val wasOnline = online.getAndSet(true)
+                            if (!wasOnline || status == "registered") event("REGISTERED")
+                        }
+                    } catch (e: Exception) {
+                        online.set(false)
+                        if (!stopRequested.get()) event("heartbeat_failed:" + e.javaClass.simpleName)
+                    }
                 }
             }, 10L, 10L, TimeUnit.SECONDS)
             while (!stopRequested.get() && !Thread.currentThread().isInterrupted) {
                 if (!online.get()) {
-                    Thread.sleep(2000L)
+                    if (!pause(2000L)) break
                     continue
                 }
                 val claimed = try {
                     client.requireAndroidDiagnosticCoordinator()
+                    if (stopRequested.get() || !online.get()) break
                     client.claim()
                 } catch (e: Exception) {
                     event("claim_failed:" + e.javaClass.simpleName)
-                    Thread.sleep(3000L)
+                    online.set(false)
+                    if (!pause(3000L)) break
                     continue
                 }
                 if (claimed == null) {
-                    Thread.sleep(2000L)
+                    if (!pause(2000L)) break
                     continue
                 }
                 val task = try {
@@ -63,6 +89,11 @@ internal class P3DiagnosticLoop(
                 } catch (e: Exception) {
                     event("invalid_claim:" + e.javaClass.simpleName)
                     // Cannot reliably report a malformed lease; let Manager expire it.
+                    break
+                }
+                if (stopRequested.get()) {
+                    try { client.reportFailure(task, "WorkerStopping", "Worker stopped before synthesis") }
+                    catch (_: Exception) { event("failure_report_failed:WorkerStopping") }
                     break
                 }
                 var uploadStarted = false
@@ -90,8 +121,17 @@ internal class P3DiagnosticLoop(
                 }
             }
         } finally {
+            requestStop()
+            online.set(false)
             heartbeat.shutdownNow()
+            // Keep process ownership until all outstanding heartbeat requests have returned.
+            var interrupted = false
+            while (!heartbeat.isTerminated) {
+                try { heartbeat.awaitTermination(1L, TimeUnit.SECONDS) }
+                catch (_: InterruptedException) { interrupted = true }
+            }
             running.set(false)
+            if (interrupted) Thread.currentThread().interrupt()
         }
     }
 

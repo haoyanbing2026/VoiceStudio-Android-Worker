@@ -75,13 +75,17 @@ class P3WorkerClient(
 
     /** Re-register only after the coordinator explicitly reports unknown node. */
     fun heartbeatOrRegister(profile: P3NodeProfile): String {
+        if (profile.backend == "android_gguf") requireAndroidDiagnosticCoordinator()
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Heartbeat stopped")
         try {
             heartbeat()
             return "heartbeat"
         } catch (error: P3WorkerException) {
             if (error.httpStatus != 400 || !error.responseBody.contains("unknown node", true)) throw error
         }
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Heartbeat stopped")
         register(profile)
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Heartbeat stopped")
         heartbeat()
         return "registered"
     }
