@@ -33,7 +33,9 @@ def exact(actual, expected):
 
 def same_parameters(actual, expected):
     return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
-        exact(actual[k], v) for k, v in expected.items())
+        (type(actual[k]) in (int, float) and actual[k] == v)
+        if k in ("temperature", "top_p", "repetition_penalty") else exact(actual[k], v)
+        for k, v in expected.items())
 
 def validate_android_receipt(cfg, attempt_no, result, *, expected_profile, expected_hash, text):
     """Validate the native execution contract; success is diagnostic only."""
