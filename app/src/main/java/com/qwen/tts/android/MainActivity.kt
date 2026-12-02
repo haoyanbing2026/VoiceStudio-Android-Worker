@@ -312,6 +312,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var engine: QwenEngine? = null
     @Volatile private var nativeDeviceLost = false
+
+    // A2.30.6: do not destroy or call into a poisoned Vulkan context.
+    // Native resources intentionally survive until the process is restarted.
+    private fun releaseEngineSafely() {
+        if (!nativeDeviceLost) engine?.close()
+        engine = null
+    }
+
     private var generatedAudio: FloatArray? = null
     private var playJob: Job? = null
     private var operationTickerJob: Job? = null
@@ -777,8 +785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         stopAudio()
-        engine?.close()
-        engine = null
+        releaseEngineSafely()
         _uiState.update { it.copy(busy = true, loaded = false, status = if (cpuProbe) "Testing CPU reference decoder" else if (probe) "Testing Vulkan decoder" else "Recovering audio on CPU", error = null) }
         viewModelScope.launch {
             val started = SystemClock.elapsedRealtime()
@@ -1097,8 +1104,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { restored ->
                 if (restored != null) {
                     stopAudio()
-                    engine?.close()
-                    engine = null
+                    releaseEngineSafely()
                     _uiState.value = restored
                     refreshModelState()
                 }
@@ -1192,8 +1198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 }
                             }
-                            engine?.close()
-                            engine = null
+                            releaseEngineSafely()
                             _uiState.update { it.copy(loaded = false) }
                             variant.files.forEach { spec ->
                                 val target = File(modelDir, spec.name)
@@ -1326,8 +1331,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.busy || _uiState.value.downloading || _uiState.value.selectedBackendId == id) return
         val option = backendOptions.firstOrNull { it.id == id } ?: return
         stopAudio()
-        engine?.close()
-        engine = null
+        releaseEngineSafely()
         _uiState.update { it.copy(selectedBackendId = option.id, loaded = false,
             activeBackendName = null, error = null, status = "Selected ${option.label}; load model") }
     }
@@ -1336,8 +1340,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.busy || state.downloading || key !in setOf("QKV", "FFN", "SOFTMAX", "CPU_QKV", "CPU_FFN", "GRAPH_REUSE", "CPU_VIEW_ELISION", "NUMERIC_AUDIT")) return
         stopAudio()
-        engine?.close()
-        engine = null
+        releaseEngineSafely()
         val next = if (key in state.predictorFusions) state.predictorFusions - key else state.predictorFusions + key
         _uiState.update { it.copy(predictorFusions = next, loaded = false,
             activeBackendName = null, error = null, status = "Predictor options changed; load model") }
@@ -1347,8 +1350,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.busy || state.downloading) return
         stopAudio()
-        engine?.close()
-        engine = null
+        releaseEngineSafely()
         _uiState.update { it.copy(predictorFusions = validatedPredictorFusions,
             predictorThreads = validatedPredictorThreads, generationThreads = 0, decoderThreads = 0,
             loaded = false, activeBackendName = null, error = null,
@@ -1369,7 +1371,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateCpuThreads(value: Int) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(selectedCpuThreads = value, cpuThreads = value) }
-        engine?.setCpuThreads(value)
+        if (!nativeDeviceLost) engine?.setCpuThreads(value)
     }
 
     fun updateLanguage(languageId: Int) {
@@ -1389,8 +1391,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.busy || _uiState.value.selectedModelId == modelId) return
         val variant = QwenModel.variantById(modelId)
         stopAudio()
-        engine?.close()
-        engine = null
+        releaseEngineSafely()
         generatedAudio = null
         val ready = isModelReady(variant)
         _uiState.update {
@@ -1815,8 +1816,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update {
                             it.copy(
                                 busy = false,
-                                loaded = true,
-                                status = "Synthesis failed",
+                                loaded = !nativeDeviceLost,
+                                activeBackendName = if (nativeDeviceLost) null else it.activeBackendName,
+                                status = if (nativeDeviceLost) "Vulkan device lost; restart app to recover checkpoint" else "Synthesis failed",
                                 error = nativeResult.errorMsg ?: "Native synthesis failed",
                             )
                         }
@@ -1863,7 +1865,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             busy = false,
                             loaded = if (nativeDeviceLost) false else it.loaded,
-                            status = if (nativeDeviceLost) "Vulkan device lost; restart app" else "Synthesis failed",
+                            activeBackendName = if (nativeDeviceLost) null else it.activeBackendName,
+                            status = if (nativeDeviceLost) "Vulkan device lost; restart app to recover checkpoint" else "Synthesis failed",
                             error = throwable.message ?: "Synthesis failed",
                         )
                     }
@@ -2420,8 +2423,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         recorder.cancel()
         stopAudio()
         stopBusyTicker()
-        engine?.close()
-        engine = null
+        releaseEngineSafely()
         super.onCleared()
     }
 }
