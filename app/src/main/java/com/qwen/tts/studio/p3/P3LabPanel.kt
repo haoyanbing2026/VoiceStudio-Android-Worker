@@ -57,6 +57,7 @@ fun P3LabPanel() {
                         modelFingerprint = "f88df76a74168bfbeff37a8ef3717e4296eb8db0e148a5e055e2660876d92014",
                         samplingContract = "transport-only-no-inference",
                         workerVersion = BuildConfig.VERSION_NAME,
+                        computeBackend = "transport-only",
                     )
                     val client = P3WorkerClient(
                         baseUrl = endpoint,
