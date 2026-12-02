@@ -673,6 +673,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .put("top_k", params.topK)
             .put("repetition_penalty", params.repetitionPenalty.toDouble())
             .put("seed", params.seed)
+            .put("do_sample", params.doSample)
             .put("effective_max_audio_tokens", params.maxAudioTokens)
             .put("captured_at_ms", System.currentTimeMillis())
     }
@@ -1576,7 +1577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         speaker = requested.speaker, maxAudioTokens = 3,
                         temperature = requested.temperature, topP = requested.topP,
                         topK = requested.topK, repetitionPenalty = requested.repetitionPenalty,
-                        seed = requested.seed)
+                        seed = requested.seed, doSample = requested.doSample)
                     val prompt = iclPrompt(native, request, variant, org.json.JSONObject())
                     trace.writeText("PROBE backend=${native.getActiveBackendName()} model=${variant.id} seed=${params.seed} limit=3\n")
                     android.system.Os.setenv("VOICESTUDIO_DECODER_TRACE", trace.absolutePath, true)
@@ -1648,6 +1649,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             topK = requestedParams.topK,
                             repetitionPenalty = requestedParams.repetitionPenalty,
                             seed = requestedParams.seed,
+                            doSample = requestedParams.doSample,
                         )
                         android.util.Log.i("VoiceStudioA2",
                             "languageId=${params.languageId} chars=$characterCount requestedFrames=${requestedParams.maxAudioTokens} effectiveFrames=${params.maxAudioTokens}")
