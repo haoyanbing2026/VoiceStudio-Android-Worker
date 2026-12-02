@@ -170,13 +170,28 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         // A2.30.2: opt-in time tiling for DEC4 residual convolutions.
         // The input already includes causal left padding.
         const char * f_tile = std::getenv("VOICESTUDIO_DECODER_F_TIME_TILED");
-        const bool f_time_tiled = dec4_only && f_tile && std::strcmp(f_tile, "1") == 0;
+        const bool f_time_tiled = (dec4_only && f_tile && std::strcmp(f_tile, "1") == 0) ||
+            (state.backend_cpu && n_frames > 256 && (dec1_only || dec2_only));
         auto tiled_conv = [&](ggml_tensor * x, ggml_tensor * weight, int dilation) -> ggml_tensor * {
-            if (!f_time_tiled || weight->ne[0] == 1)
+            if (!f_time_tiled)
                 return channel_tiled_conv(x, weight, dilation);
             const int64_t halo = (weight->ne[0] - 1) * dilation;
             const int64_t total = x->ne[0] - halo;
-            constexpr int64_t tile = 32768;
+            // Bound both im2col and the 32-channel projection output.
+            // Include the causal halo in the im2col input, not in its output.
+            constexpr int64_t max_col_elements = 16 * 1024 * 1024;
+            constexpr int64_t max_output_elements = 4 * 1024 * 1024;
+            const int64_t reduction = weight->ne[0] * weight->ne[1];
+            const int64_t tile = std::max<int64_t>(1, std::min<int64_t>(
+                32768, std::min(max_col_elements / std::max<int64_t>(1, reduction),
+                                max_output_elements / 32)));
+            if (total <= tile) return channel_tiled_conv(x, weight, dilation);
+            if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE"))
+                if (FILE * f = std::fopen(path, "a")) {
+                    std::fprintf(f, "A2306_RES_TILED frames=%d total=%lld tile=%lld halo=%lld reduction=%lld\n",
+                        n_frames, (long long)total, (long long)tile, (long long)halo, (long long)reduction);
+                    std::fclose(f);
+                }
             std::vector<ggml_tensor *> parts;
             for (int64_t pos = 0; pos < total; pos += tile) {
                 const int64_t len = std::min(tile, total-pos);
