@@ -148,7 +148,7 @@ def main() -> int:
             "Reconcile the Manager source version before applying this patch."
         )
     encoding = "utf-8-sig" if original_bytes.startswith(b"\xef\xbb\xbf") else "utf-8"
-    source = original_bytes.decode(encoding)
+    source = normalized_bytes.decode(encoding)
     patched = apply_transform(source)
     ast.parse(patched, filename=str(target))
     patched_bytes = patched.encode(encoding)
