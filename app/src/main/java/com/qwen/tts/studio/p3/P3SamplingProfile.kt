@@ -32,12 +32,35 @@ class P3SamplingProfile private constructor(
         )
     }
 
+    /** Mirrors the existing Studio frame-budget policy; no new decoder limit. */
+    fun paramsForTask(task: P3ClaimedTask): QwenEngine.NativeParams {
+        val text = task.payload.getString("text")
+        require(text.isNotBlank()) { "Empty task text" }
+        val cfg = task.payload.getJSONObject("generation_config")
+        val language = cfg.getString("language").trim().lowercase(java.util.Locale.ROOT)
+        val languageId = when (language) {
+            "english" -> 2050
+            "german" -> 2053
+            "spanish" -> 2054
+            "french" -> 2061
+            "chinese" -> 2055
+            "japanese" -> 2058
+            "korean" -> 2064
+            "russian" -> 2069
+            else -> throw IllegalArgumentException("Unsupported task language")
+        }
+        val count = text.codePointCount(0, text.length)
+        val safetyFrames = ((count.toLong() + 15L) * 12L).coerceIn(360L, 8192L).toInt()
+        return nativeParams(languageId, minOf(requestedMaxNewTokens, safetyFrames))
+    }
+
     companion object {
         fun fromTask(task: P3ClaimedTask): P3SamplingProfile {
             val cfg = task.payload.getJSONObject("generation_config")
             require(!cfg.has("variation_profile") || cfg.isNull("variation_profile")) {
                 "Production profile cannot be combined with candidate variation"
             }
+            require(cfg.getString("subtalker_policy") == "backend_default_unmodified") { "Unsupported subtalker policy" }
             val id = cfg.getString("sampling_profile")
             val (temperature, penalty, hash) = when (id) {
                 "D1" -> Triple(1.10, 1.05, "4fce2499c98051616cf369ba4c71d8d18ad1175aa1c44bc7681aab43648c4562")
