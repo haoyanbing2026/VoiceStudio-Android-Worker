@@ -133,6 +133,59 @@ class P3WorkerClient(
         return P3ReferenceFiles(get("audio", audioSha256), get("text", textSha256))
     }
 
+    /**
+     * Existing P3 result protocol. Caller must hold the current task slot.
+     * No automatic replay of an ambiguous result POST; Manager owns retries.
+     * Not invoked by the health-only service.
+     */
+    fun uploadResult(task: P3ClaimedTask, wavBytes: ByteArray, resultIdentity: JSONObject): JSONObject {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "Result upload must run off main thread" }
+        require(wavBytes.size >= 44 &&
+            String(wavBytes, 0, 4, StandardCharsets.US_ASCII) == "RIFF" &&
+            String(wavBytes, 8, 4, StandardCharsets.US_ASCII) == "WAVE") { "Invalid WAV container" }
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(wavBytes)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val identity = JSONObject(resultIdentity.toString()).put("audio_sha256", hash)
+        val metadata = JSONObject()
+            .put("node_id", nodeId)
+            .put("task_id", task.taskId)
+            .put("attempt_id", task.attemptId)
+            .put("lease_token", task.leaseToken)
+            .put("result_identity", identity)
+        val connection = (URL(base + "/api/p3/result").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = maxOf(readTimeoutMs, 180_000)
+            instanceFollowRedirects = false
+            useCaches = false
+            doOutput = true
+            setFixedLengthStreamingMode(wavBytes.size)
+            setRequestProperty("Authorization", "Bearer " + bearerToken)
+            setRequestProperty("Content-Type", "audio/wav")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("X-P3-Metadata", metadata.toString())
+        }
+        try {
+            connection.outputStream.use { it.write(wavBytes) }
+            val status = connection.responseCode
+            if (status !in 200..299) throw P3WorkerException("Result upload HTTP " + status, status)
+            val bytes = connection.inputStream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    if (output.size() > MAX_RESPONSE_BYTES) throw P3WorkerException("Result response exceeded size limit", status)
+                }
+                output.toByteArray()
+            }
+            return Response(status, bytes.toString(StandardCharsets.UTF_8)).json()
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     private fun request(method: String, path: String, body: JSONObject? = null): Response {
         check(Looper.myLooper() != Looper.getMainLooper()) {
             "P3 network calls must run off the Android main thread"
