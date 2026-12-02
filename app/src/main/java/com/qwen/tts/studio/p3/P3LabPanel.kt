@@ -38,6 +38,9 @@ fun P3LabPanel() {
     var status by remember { mutableStateOf("Not connected") }
     var details by remember { mutableStateOf("Loopback laboratory only. Production Android registration remains disabled.") }
     val scope = rememberCoroutineScope()
+    val samplingVectorsVerified = remember {
+        runCatching { P3SamplingContract.verifyGoldenVectors() }.isSuccess
+    }
 
     fun runConnection(register: Boolean) {
         if (busy) return
@@ -47,6 +50,7 @@ fun P3LabPanel() {
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
+                    check(P3SamplingContract.verifyGoldenVectors()) { "P3 sampling golden vectors failed" }
                     val profile = P3WorkerProfile(
                         backend = "lab_transport",
                         modelId = "android-transport-lab",
@@ -86,6 +90,11 @@ fun P3LabPanel() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("P3 Worker · Loopback Lab", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Sampling golden vectors: " + if (samplingVectorsVerified) "PASS" else "FAIL",
+                color = if (samplingVectorsVerified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelMedium,
+            )
             Text(
                 "仅用于隔离联调：验证 Health、Register、Heartbeat 和 Node Control。此页面不会认领任务、生成语音或连接生产 Manager。",
                 style = MaterialTheme.typography.bodySmall,
