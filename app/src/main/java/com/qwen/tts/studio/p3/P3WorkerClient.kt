@@ -25,6 +25,7 @@ data class P3WorkerProfile(
     val platform: String = ANDROID_PLATFORM,
     val samplingContract: String = ANDROID_SAMPLING_CONTRACT,
     val workerVersion: String,
+    val computeBackend: String = "unspecified",
 ) {
     fun validate() {
         require(backend.isNotBlank()) { "P3 backend is required" }
@@ -35,6 +36,7 @@ data class P3WorkerProfile(
         require(platform == ANDROID_PLATFORM) { "Unsupported Android Worker platform: $platform" }
         require(samplingContract.isNotBlank()) { "P3 sampling_contract is required" }
         require(workerVersion.isNotBlank()) { "P3 worker_version is required" }
+        require(computeBackend.isNotBlank()) { "P3 compute_backend is required" }
     }
 
     fun toJson(): JSONObject {
@@ -46,6 +48,7 @@ data class P3WorkerProfile(
             .put("platform", platform)
             .put("sampling_contract", samplingContract)
             .put("worker_version", workerVersion)
+            .put("compute_backend", computeBackend)
     }
 
     companion object {
