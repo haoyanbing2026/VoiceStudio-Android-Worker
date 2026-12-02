@@ -160,6 +160,23 @@ class P3WorkerClient(
         require(wavBytes.size >= 44 &&
             String(wavBytes, 0, 4, StandardCharsets.US_ASCII) == "RIFF" &&
             String(wavBytes, 8, 4, StandardCharsets.US_ASCII) == "WAVE") { "Invalid WAV container" }
+        val header = java.nio.ByteBuffer.wrap(wavBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        fun tag(offset: Int) = String(wavBytes, offset, 4, StandardCharsets.US_ASCII)
+        require(tag(12) == "fmt " && tag(36) == "data" && header.getInt(16) == 16 &&
+            header.getShort(20).toInt() == 1 && header.getShort(22).toInt() == 1 &&
+            header.getShort(32).toInt() == 2 && header.getShort(34).toInt() == 16 &&
+            header.getInt(4) == wavBytes.size - 8 && header.getInt(40) == wavBytes.size - 44 &&
+            wavBytes.size > 44 && (wavBytes.size - 44) % 2 == 0) { "Invalid PCM16 WAV structure" }
+        val rate = header.getInt(24)
+        require(rate in 1..192000 && header.getInt(28) == rate * 2 &&
+            resultIdentity.getInt("sample_rate") == rate &&
+            resultIdentity.getInt("frames") == (wavBytes.size - 44) / 2) { "WAV metadata mismatch" }
+        require(resultIdentity.getString("task_id") == task.taskId &&
+            resultIdentity.getString("attempt_id") == task.attemptId &&
+            resultIdentity.getInt("attempt_no") == task.attemptNo &&
+            resultIdentity.getString("backend") == task.backend &&
+            resultIdentity.getString("model_id") == task.modelId &&
+            resultIdentity.getString("model_fingerprint") == task.modelFingerprint) { "Result identity mismatch" }
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(wavBytes)
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val identity = JSONObject(resultIdentity.toString()).put("audio_sha256", hash)
@@ -197,7 +214,12 @@ class P3WorkerClient(
                 }
                 output.toByteArray()
             }
-            return Response(status, bytes.toString(StandardCharsets.UTF_8)).json()
+            val ack = Response(status, bytes.toString(StandardCharsets.UTF_8)).json()
+            require(ack.optString("status") == "completed" &&
+                ack.optString("task_id") == task.taskId &&
+                ack.optString("attempt_id") == task.attemptId &&
+                ack.optString("audio_sha256") == hash) { "Coordinator acknowledgement identity mismatch" }
+            return ack
         } finally {
             connection.disconnect()
         }
