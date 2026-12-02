@@ -81,6 +81,7 @@ class P3WorkerClientTest {
         val control = client.nodeControl()
         assertFalse(control.enabled)
         assertEquals("none", control.updateState)
+        assertNull(control.updateVersion)
         assertNull(client.claim())
         assertEquals(1, registerCount.get())
         assertEquals(1, heartbeatCount.get())
