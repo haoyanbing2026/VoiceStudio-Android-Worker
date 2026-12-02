@@ -36,8 +36,11 @@ internal class P3ResidentSession(
                 var runtime: P3ResidentRuntime? = null
                 try {
                     if (stop.get()) return@execute
-                    val owned = P3ResidentRuntime(app, modelDir, talkerName, tokenizerName)
+                    require(profile.backend == "android_gguf") { "Invalid Android backend" }
+                    val owned = P3ResidentRuntime(app, modelDir, talkerName, tokenizerName,
+                        profile.modelFingerprint)
                     runtime = owned
+                    owned.verifyModelIdentity()
                     val cache = P3ReferenceCache(File(app.filesDir, "p3-reference-cache"))
                     val runner = P3TaskRunner(client, cache, P3TaskSlot(profile), owned,
                         P3TaskWakeLock(app, 30 * 60 * 1000L), onPhase = onEvent)

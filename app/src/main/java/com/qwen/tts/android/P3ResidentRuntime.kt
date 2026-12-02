@@ -17,6 +17,7 @@ internal class P3ResidentRuntime(
     private val modelDir: File,
     private val talkerName: String,
     private val tokenizerName: String,
+    private val expectedModelFingerprint: String,
     private val onProgress: (Int, Int) -> Unit = { _, _ -> },
 ) : P3TaskRunner.Runtime, AutoCloseable {
     private val files = context.applicationContext.filesDir
@@ -51,9 +52,25 @@ internal class P3ResidentRuntime(
             name to digest.digest()
         }.also { modelDigests = it }
 
+    /** Canonical Android GGUF fingerprint, independent of filesystem paths. */
+    fun verifyModelIdentity(): String {
+        requireOwner()
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("voicestudio-android-gguf-v1".toByteArray(Charsets.UTF_8))
+        for ((name, hash) in digests()) {
+            digest.update(0.toByte())
+            digest.update(name.toByteArray(Charsets.UTF_8))
+            digest.update(0.toByte())
+            digest.update(hash)
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        require(actual == expectedModelFingerprint) { "Android model fingerprint mismatch" }
+        return actual
+    }
+
     private fun load(): QwenEngine {
         engine?.let { return it }
-        digests()
+        verifyModelIdentity()
         val native = QwenEngine()
         engine = native
         try {
