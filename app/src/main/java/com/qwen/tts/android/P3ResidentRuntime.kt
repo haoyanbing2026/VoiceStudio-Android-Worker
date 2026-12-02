@@ -139,7 +139,7 @@ internal class P3ResidentRuntime(
             markLost(result.errorMsg.orEmpty())
             trace.useLines { lines -> lines.forEach { markLost(it) } }
             check(!poisoned) { "Vulkan DeviceLost; restart app" }
-            return P3TaskRunner.Output(result, native.getIclTermination())
+            return P3TaskRunner.Output(result, native.getIclTermination(), native.getP3SamplingEvidence())
         } catch (e: Exception) {
             markLost(e.message.orEmpty())
             throw e

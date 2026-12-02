@@ -2178,7 +2178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         nativeDeviceLost = true
                                         error("Vulkan DeviceLost; restart app")
                                     }
-                                    return com.qwen.tts.studio.p3.P3TaskRunner.Output(outcome, native.getIclTermination())
+                                    return com.qwen.tts.studio.p3.P3TaskRunner.Output(outcome, native.getIclTermination(), native.getP3SamplingEvidence())
                                 } catch (e: Exception) {
                                     if (e.message.orEmpty().contains("DeviceLost", true) ||
                                         e.message.orEmpty().contains("VK_ERROR_DEVICE_LOST", true)) nativeDeviceLost = true

@@ -31,6 +31,7 @@ class P3TaskRunner(
     data class Output(
         val result: com.qwen.tts.studio.engine.QwenEngine.NativeResult,
         val termination: String,
+        val samplingEvidence: String = "",
     )
 
     data class DiagnosticResult(val wav: ByteArray, val identity: JSONObject)
@@ -65,7 +66,7 @@ class P3TaskRunner(
             phase("SYNTHESIZING")
             val output = runtime.synthesize(Request(current.payload.getString("text"), reference, params))
             slot.requireCurrent(ticket)
-            val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination)
+            val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination, output.samplingEvidence)
             val samples = requireNotNull(output.result.audio) { "Missing synthesized audio" }
             val wav = pcm16Wav(samples, output.result.sampleRate)
             receipt.put("task_id", current.taskId)
