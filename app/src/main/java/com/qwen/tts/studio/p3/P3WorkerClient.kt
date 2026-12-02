@@ -1,0 +1,211 @@
+package com.qwen.tts.studio.p3
+
+import android.os.Looper
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Isolated P3 HTTP transport. It never starts polling or invokes TTS by itself.
+ * Call from a background thread. Production registration stays disabled until
+ * the Manager has an explicit Android qualification and sampling validator.
+ */
+class P3WorkerClient(
+    baseUrl: String,
+    private val bearerToken: String,
+    val nodeId: String,
+    private val connectTimeoutMs: Int = 8_000,
+    private val readTimeoutMs: Int = 30_000,
+) {
+    private val base = baseUrl.trim().trimEnd('/')
+
+    init {
+        require(base.startsWith("https://") || base.startsWith("http://")) { "Invalid P3 URL" }
+        require(bearerToken.isNotBlank() && !bearerToken.contains('\n') && !bearerToken.contains('\r')) {
+            "Invalid P3 bearer token"
+        }
+        require(nodeId.matches(Regex("[A-Za-z0-9_.-]{1,100}"))) { "Invalid P3 node_id" }
+        require(connectTimeoutMs > 0 && readTimeoutMs > 0) { "Timeouts must be positive" }
+    }
+
+    fun health(): JSONObject {
+        val result = request("GET", "/api/p3/health").json()
+        if (result.optString("status") != "ok" ||
+            result.optString("service") != "voicestudio-p3" ||
+            result.optInt("api_version", -1) != 1
+        ) throw P3WorkerException("Incompatible P3 health response")
+        return result
+    }
+
+    fun register(profile: P3NodeProfile, activeLimit: Int = 1): JSONObject {
+        require(activeLimit == 1) { "Initial Android active_limit must be 1" }
+        val body = JSONObject()
+            .put("node_id", nodeId)
+            .put("role", "worker")
+            .put("active_limit", activeLimit)
+            .put("profile", profile.toJson())
+        return request("POST", "/api/p3/register", body).json()
+    }
+
+    fun heartbeat(): JSONObject =
+        request("POST", "/api/p3/heartbeat", JSONObject().put("node_id", nodeId)).json()
+
+    /** Re-register only after the coordinator explicitly reports unknown node. */
+    fun heartbeatOrRegister(profile: P3NodeProfile): String {
+        try {
+            heartbeat()
+            return "heartbeat"
+        } catch (error: P3WorkerException) {
+            if (error.httpStatus != 400 || !error.responseBody.contains("unknown node", true)) throw error
+        }
+        register(profile)
+        heartbeat()
+        return "registered"
+    }
+
+    fun nodeControl(): JSONObject {
+        val encoded = URLEncoder.encode(nodeId, StandardCharsets.UTF_8.name())
+        return request("GET", "/api/p3/node/control?node_id=$encoded").json()
+    }
+
+    /** Null means no task is currently reserved for this node. */
+    fun claim(): JSONObject? {
+        val result = request("POST", "/api/p3/claim", JSONObject().put("node_id", nodeId)).json()
+        return result.optJSONObject("task")
+    }
+
+    fun reportFailure(task: P3ClaimedTask, errorType: String, message: String): JSONObject {
+        require(errorType.isNotBlank())
+        val body = JSONObject()
+            .put("node_id", nodeId)
+            .put("task_id", task.taskId)
+            .put("attempt_id", task.attemptId)
+            .put("lease_token", task.leaseToken)
+            .put("error_type", errorType.take(160))
+            .put("message", message.take(1_000))
+        return request("POST", "/api/p3/fail", body).json()
+    }
+
+    private fun request(method: String, path: String, body: JSONObject? = null): Response {
+        check(Looper.myLooper() != Looper.getMainLooper()) {
+            "P3 network calls must run off the Android main thread"
+        }
+        val connection = (URL(base + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            setRequestProperty("Authorization", "Bearer $bearerToken")
+            setRequestProperty("Accept", "application/json")
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        try {
+            if (body != null) {
+                connection.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val bytes = stream?.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8_192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    if (output.size() > MAX_RESPONSE_BYTES) {
+                        throw P3WorkerException("P3 response exceeded size limit", status)
+                    }
+                }
+                output.toByteArray()
+            } ?: ByteArray(0)
+            val text = bytes.toString(StandardCharsets.UTF_8)
+            if (status !in 200..299) {
+                throw P3WorkerException("P3 HTTP $status", status, text.take(4_096))
+            }
+            return Response(status, text)
+        } catch (error: P3WorkerException) {
+            throw error
+        } catch (error: IOException) {
+            throw P3WorkerException("P3 network I/O failed: ${error.javaClass.simpleName}", cause = error)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private data class Response(val status: Int, val text: String) {
+        fun json(): JSONObject = try {
+            JSONObject(text)
+        } catch (error: Exception) {
+            throw P3WorkerException("P3 returned invalid JSON", status, text.take(512), error)
+        }
+    }
+
+    companion object { private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 }
+}
+
+data class P3NodeProfile(
+    val backend: String,
+    val modelId: String,
+    val modelFingerprint: String,
+    val platform: String,
+    val samplingContract: String,
+    val workerVersion: String,
+) {
+    init {
+        require(backend.isNotBlank() && modelId.isNotBlank())
+        require(modelFingerprint.matches(Regex("[0-9a-f]{64}"))) {
+            "model_fingerprint must be lowercase SHA256"
+        }
+        require(platform.isNotBlank() && samplingContract.isNotBlank() && workerVersion.isNotBlank())
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("backend", backend)
+        .put("model_id", modelId)
+        .put("model_fingerprint", modelFingerprint)
+        .put("platform", platform)
+        .put("sampling_contract", samplingContract)
+        .put("worker_version", workerVersion)
+}
+
+data class P3ClaimedTask(
+    val taskId: String,
+    val attemptId: String,
+    val attemptNo: Int,
+    val leaseToken: String,
+    val deadlineEpochSeconds: Double,
+    val timeoutSeconds: Int,
+    val backend: String,
+    val modelId: String,
+    val modelFingerprint: String,
+    val payload: JSONObject,
+) {
+    companion object {
+        fun fromJson(value: JSONObject) = P3ClaimedTask(
+            taskId = value.getString("task_id"),
+            attemptId = value.getString("attempt_id"),
+            attemptNo = value.getInt("attempt_no"),
+            leaseToken = value.getString("lease_token"),
+            deadlineEpochSeconds = value.getDouble("deadline"),
+            timeoutSeconds = value.getInt("timeout_seconds"),
+            backend = value.getString("backend"),
+            modelId = value.getString("model_id"),
+            modelFingerprint = value.getString("model_fingerprint"),
+            payload = value.getJSONObject("payload"),
+        )
+    }
+}
+
+class P3WorkerException(
+    message: String,
+    val httpStatus: Int? = null,
+    val responseBody: String = "",
+    cause: Throwable? = null,
+) : IOException(message, cause)
