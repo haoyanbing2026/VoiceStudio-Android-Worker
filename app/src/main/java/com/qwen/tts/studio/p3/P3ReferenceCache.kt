@@ -14,8 +14,8 @@ class P3ReferenceCache(private val root: File) {
     init { require(root.isDirectory || root.mkdirs()) { "Cannot create reference cache" } }
 
     @Synchronized
-    fun find(sha256: String): File? {
-        val target = target(sha256)
+    fun find(sha256: String, kind: String = "audio"): File? {
+        val target = target(sha256, kind)
         if (!target.isFile) return null
         if (digest(target) == sha256) return target
         if (!target.delete()) throw IllegalStateException("Cannot remove invalid cached reference")
@@ -23,9 +23,9 @@ class P3ReferenceCache(private val root: File) {
     }
 
     @Synchronized
-    fun store(sha256: String, openStream: () -> InputStream): File {
-        find(sha256)?.let { return it }
-        val target = target(sha256)
+    fun store(sha256: String, kind: String = "audio", openStream: () -> InputStream): File {
+        find(sha256, kind)?.let { return it }
+        val target = target(sha256, kind)
         val temp = File.createTempFile("reference-", ".partial", root)
         try {
             val hash = MessageDigest.getInstance("SHA-256")
@@ -54,9 +54,10 @@ class P3ReferenceCache(private val root: File) {
         }
     }
 
-    private fun target(sha256: String): File {
+    private fun target(sha256: String, kind: String): File {
         require(sha256.matches(Regex("[0-9a-f]{64}"))) { "Invalid reference SHA-256" }
-        return File(root, sha256 + ".wav")
+        require(kind == "audio" || kind == "text") { "Invalid reference kind" }
+        return File(root, sha256 + if (kind == "audio") ".wav" else ".txt")
     }
 
     private fun digest(file: File): String {

@@ -98,6 +98,41 @@ class P3WorkerClient(
         return request("POST", "/api/p3/fail", body).json()
     }
 
+    /** Uses the existing P3 binary reference protocol; unchanged files never download. */
+    fun ensureReference(referenceId: String, audioSha256: String, textSha256: String,
+                        cache: P3ReferenceCache): P3ReferenceFiles {
+        require(referenceId.isNotBlank())
+        require(audioSha256.matches(Regex("[0-9a-f]{64}")) &&
+            textSha256.matches(Regex("[0-9a-f]{64}")))
+        fun get(kind: String, expected: String): java.io.File {
+            cache.find(expected, kind)?.let { return it }
+            check(Looper.myLooper() != Looper.getMainLooper()) { "Reference download must run off main thread" }
+            val query = listOf("reference_id" to referenceId, "kind" to kind,
+                "audio_sha256" to audioSha256, "text_sha256" to textSha256)
+                .joinToString("&") { (key, value) ->
+                    key + "=" + URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+                }
+            val connection = (URL(base + "/api/p3/reference?" + query).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = 120_000
+                useCaches = false
+                instanceFollowRedirects = false
+                setRequestProperty("Authorization", "Bearer " + bearerToken)
+            }
+            try {
+                val status = connection.responseCode
+                if (status !in 200..299) throw P3WorkerException("Reference download HTTP " + status, status)
+                if (connection.getHeaderField("X-Content-SHA256") != expected)
+                    throw P3WorkerException("Reference response hash mismatch")
+                return cache.store(expected, kind) { connection.inputStream }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return P3ReferenceFiles(get("audio", audioSha256), get("text", textSha256))
+    }
+
     private fun request(method: String, path: String, body: JSONObject? = null): Response {
         check(Looper.myLooper() != Looper.getMainLooper()) {
             "P3 network calls must run off the Android main thread"
@@ -219,3 +254,6 @@ class P3WorkerException(
     val responseBody: String = "",
     cause: Throwable? = null,
 ) : IOException(message, cause)
+
+/** Verified files for one reference identity. */
+data class P3ReferenceFiles(val audio: java.io.File, val text: java.io.File)
