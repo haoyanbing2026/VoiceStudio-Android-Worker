@@ -66,10 +66,12 @@ object P3TaskParser {
         val deadline = raw.getDouble("deadline")
         val timeout = raw.getInt("timeout_seconds")
         val nodeId = raw.getString("node_id")
+        val role = raw.optString("role")
         val backend = raw.getString("backend")
         val modelId = raw.getString("model_id")
         val modelFingerprint = raw.getString("model_fingerprint")
         require(nodeId == expectedNodeId) { "P3 claim belongs to another node" }
+        require(role == "worker") { "P3 claim role is not worker" }
         require(backend == profile.backend && modelId == profile.modelId &&
             modelFingerprint == profile.modelFingerprint
         ) { "P3 task model/backend identity does not match the loaded Android worker" }
