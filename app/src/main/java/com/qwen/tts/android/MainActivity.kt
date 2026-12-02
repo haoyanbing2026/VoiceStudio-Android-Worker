@@ -2917,11 +2917,12 @@ private fun SettingsScreen(viewModel: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (tab in listOf("Models", "Performance", "Maintenance")) {
+            for (tab in listOf("Models", "Performance", "Maintenance", "Worker")) {
                 FilterChip(selected = section == tab, onClick = { section = tab }, label = { Text(tab) })
             }
         }
         when (section) {
+            "Worker" -> P3DiagnosticPanel()
             "Models" -> {
         ModelPanel(
             state = state,
@@ -3540,4 +3541,54 @@ private fun OutputStream.writeIntLe(value: Int) {
 private fun OutputStream.writeShortLe(value: Int) {
     write(value and 0xff)
     write((value shr 8) and 0xff)
+}
+
+/** Explicit health-only setup. No saved credentials, registration or task claims. */
+@Composable
+private fun P3DiagnosticPanel() {
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("p3_diagnostic", android.content.Context.MODE_PRIVATE)
+    }
+    var url by remember { mutableStateOf(prefs.getString("url", "") ?: "") }
+    var node by remember { mutableStateOf(prefs.getString("node", "android-worker-01") ?: "android-worker-01") }
+    var token by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+    val service = com.qwen.tts.studio.p3.P3HealthService::class.java
+    val actions = com.qwen.tts.studio.p3.P3HealthService.Companion
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("P3 Worker — health diagnostic", style = MaterialTheme.typography.titleMedium)
+            Text("Health only. No production registration or task claims. Use a trusted private network for HTTP.")
+            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Coordinator URL") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = node, onValueChange = { node = it }, label = { Text("Node ID") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Bearer token") },
+                singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            Button(onClick = {
+                try {
+                    com.qwen.tts.studio.p3.P3WorkerClient(url, token, node)
+                    val intent = android.content.Intent(context, service)
+                        .setAction(actions.ACTION_START)
+                        .putExtra(actions.EXTRA_URL, url.trim())
+                        .putExtra(actions.EXTRA_TOKEN, token)
+                        .putExtra(actions.EXTRA_NODE, node)
+                    ContextCompat.startForegroundService(context, intent)
+                    prefs.edit().putString("url", url.trim()).putString("node", node).apply()
+                    token = ""
+                    message = "Start requested; see Worker notification for status."
+                } catch (e: Exception) {
+                    message = "Start failed: " + e.javaClass.simpleName
+                }
+            }, enabled = url.isNotBlank() && node.isNotBlank() && token.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()) { Text("Start health diagnostic") }
+            OutlinedButton(onClick = {
+                context.stopService(android.content.Intent(context, service))
+                message = "Stop requested."
+            }, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker diagnostic") }
+            if (message.isNotBlank()) Text(message)
+        }
+    }
 }
