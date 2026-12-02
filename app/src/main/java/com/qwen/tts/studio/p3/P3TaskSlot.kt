@@ -31,7 +31,7 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
         val payload = copyObject(task.payload)
         if (profile.backend == "android_gguf") {
             val cfg = payload.getJSONObject("generation_config")
-            require(cfg.opt("android_diagnostic") == true) { "Non-diagnostic Android task rejected" }
+            require((cfg.opt("android_diagnostic") == true) != profile.production) { "Android task mode mismatch" }
         }
         val referenceId = payload.getString("reference_id")
         val audioHash = payload.getString("reference_audio_sha256")

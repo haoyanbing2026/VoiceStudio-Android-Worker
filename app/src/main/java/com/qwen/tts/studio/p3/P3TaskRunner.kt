@@ -17,6 +17,7 @@ class P3TaskRunner(
     private val runtime: Runtime,
     private val taskWakeLock: P3TaskWakeLock? = null,
     private val onPhase: (String) -> Unit = {},
+    private val production: Boolean = false,
 ) {
     interface Runtime {
         fun synthesize(request: Request): Output
@@ -66,11 +67,11 @@ class P3TaskRunner(
             phase("SYNTHESIZING")
             val output = runtime.synthesize(Request(current.payload.getString("text"), reference, params))
             slot.requireCurrent(ticket)
-            val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination, output.samplingEvidence)
+            val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination, output.samplingEvidence, production)
             require(receipt.opt("runtime_application_verified") == true &&
                 receipt.opt("seed_applied") == true && receipt.optString("termination") == "EOS" &&
                 receipt.optString("sampling_execution_contract") == P3WorkerClient.ANDROID_EXECUTION_CONTRACT &&
-                receipt.opt("production_qualified") == false) { "Unverified diagnostic synthesis result" }
+                receipt.opt("production_qualified") == production) { "Unverified diagnostic synthesis result" }
             val samples = requireNotNull(output.result.audio) { "Missing synthesized audio" }
             val wav = pcm16Wav(samples, output.result.sampleRate)
             val payload = current.payload

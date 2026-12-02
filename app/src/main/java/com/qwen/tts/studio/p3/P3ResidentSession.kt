@@ -43,7 +43,7 @@ internal class P3ResidentSession(
                     owned.verifyModelIdentity()
                     val cache = P3ReferenceCache(File(app.filesDir, "p3-reference-cache"))
                     val runner = P3TaskRunner(client, cache, P3TaskSlot(profile), owned,
-                        P3TaskWakeLock(app, 30 * 60 * 1000L), onPhase = onEvent)
+                        P3TaskWakeLock(app, 30 * 60 * 1000L), onPhase = onEvent, production = profile.production)
                     val diagnostic = P3DiagnosticLoop(client, profile, runner, onEvent, acceptDiagnosticReceipt)
                     loop = diagnostic
                     if (stop.get()) diagnostic.requestStop()

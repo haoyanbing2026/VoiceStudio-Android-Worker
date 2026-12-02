@@ -71,7 +71,7 @@ internal class P3DiagnosticLoop(
                     continue
                 }
                 val claimed = try {
-                    client.requireAndroidDiagnosticCoordinator()
+                    client.requireAndroidCoordinator(profile.production)
                     if (stopRequested.get() || !online.get()) break
                     client.claim()
                 } catch (e: Exception) {

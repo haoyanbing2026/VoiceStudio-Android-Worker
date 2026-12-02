@@ -10,7 +10,7 @@ import org.json.JSONObject
 object P3SamplingReceipt {
     fun build(task: P3ClaimedTask, profile: P3SamplingProfile,
               submitted: QwenEngine.NativeParams, result: QwenEngine.NativeResult,
-              termination: String, nativeEvidence: String = ""): JSONObject {
+              termination: String, nativeEvidence: String = "", production: Boolean = false): JSONObject {
         require(result.success && termination == "EOS") { "Synthesis did not finish with EOS" }
         val requested = task.payload.getJSONObject("generation_config")
             .getJSONObject("sampling_parameters")
@@ -72,7 +72,7 @@ object P3SamplingReceipt {
             .put("seed", if (verified) profile.seed else JSONObject.NULL)
             .put("runtime_application_verified", verified)
             .put("subtalker_policy_native_equivalent", false)
-            .put("production_qualified", false)
+            .put("production_qualified", production)
             .put("termination", termination)
     }
 }

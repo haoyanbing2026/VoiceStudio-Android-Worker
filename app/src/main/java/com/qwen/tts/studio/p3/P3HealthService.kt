@@ -46,7 +46,7 @@ class P3HealthService : Service() {
             } else stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action != ACTION_START && intent?.action != ACTION_ISOLATED_START) {
+        if (intent?.action != ACTION_START && intent?.action != ACTION_ISOLATED_START && intent?.action != ACTION_PRODUCTION_START) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -61,11 +61,11 @@ class P3HealthService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent.action == ACTION_ISOLATED_START) {
+        if (intent.action == ACTION_ISOLATED_START || intent.action == ACTION_PRODUCTION_START) {
             try {
                 val profile = P3NodeProfile("android_gguf", "f16",
                     intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty(), "android-arm64",
-                    P3WorkerClient.ANDROID_EXECUTION_CONTRACT, com.qwen.tts.android.BuildConfig.VS_BUILD_COMMIT)
+                    P3WorkerClient.ANDROID_EXECUTION_CONTRACT, com.qwen.tts.android.BuildConfig.VS_BUILD_COMMIT, intent.action == ACTION_PRODUCTION_START)
                 startIsolatedSession(client, profile, java.io.File(filesDir, "qwen3-tts-models/f16"),
                     "qwen-talker-0.6b-base-F16.gguf", "qwen-tokenizer-12hz-F16.gguf") {
                     it.optString("status") == "completed"
@@ -212,6 +212,7 @@ class P3HealthService : Service() {
     }
 
     companion object {
+        const val ACTION_PRODUCTION_START = "com.voicestudio.p3.PRODUCTION_START"
         const val ACTION_ISOLATED_START = "com.voicestudio.p3.ISOLATED_START"
         const val EXTRA_FINGERPRINT = "model_fingerprint"
         const val ACTION_START = "com.voicestudio.p3.HEALTH_START"

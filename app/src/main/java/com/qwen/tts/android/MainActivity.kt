@@ -3759,6 +3759,24 @@ private fun P3DiagnosticPanel() {
                     fingerprint.matches(Regex("[0-9a-f]{64}")), modifier = Modifier.fillMaxWidth()) {
                     Text("Start isolated synthesis (FP16)")
                 }
+                Button(onClick = {
+                    try {
+                        val intent = android.content.Intent(context, service)
+                            .setAction(actions.ACTION_PRODUCTION_START)
+                            .putExtra(actions.EXTRA_URL, url.trim())
+                            .putExtra(actions.EXTRA_TOKEN, token)
+                            .putExtra(actions.EXTRA_NODE, node)
+                            .putExtra(actions.EXTRA_FINGERPRINT, fingerprint)
+                        ContextCompat.startForegroundService(context, intent)
+                        prefs.edit().putString("url", url.trim()).putString("node", node)
+                            .putString("model_fingerprint", fingerprint).apply()
+                        token = ""
+                        message = "Production Worker requested."
+                    } catch (e: Exception) { message = "Start failed: " + e.javaClass.simpleName }
+                }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank() &&
+                    fingerprint.matches(Regex("[0-9a-f]{64}")), modifier = Modifier.fillMaxWidth()) {
+                    Text("Start production Worker (FP16)")
+                }
             }
             OutlinedButton(onClick = {
                 context.startService(android.content.Intent(context, service).setAction(actions.ACTION_STOP))

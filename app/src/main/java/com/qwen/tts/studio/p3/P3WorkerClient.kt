@@ -54,7 +54,14 @@ class P3WorkerClient(
         return result
     }
 
-    fun requireAndroidDiagnosticCoordinator() {
+    fun requireAndroidCoordinator(production: Boolean = false) {
+        if (production) {
+            val capabilities = health().optJSONObject("android_production")
+                ?: throw P3WorkerException("Coordinator does not advertise Android production")
+            if (capabilities.opt("enabled") != true || capabilities.optString("execution_contract") != ANDROID_EXECUTION_CONTRACT)
+                throw P3WorkerException("Coordinator Android production contract mismatch")
+            return
+        }
         val capabilities = health().optJSONObject("android_diagnostic")
             ?: throw P3WorkerException("Coordinator does not advertise Android diagnostics")
         if (capabilities.opt("enabled") != true ||
@@ -66,7 +73,7 @@ class P3WorkerClient(
 
     fun register(profile: P3NodeProfile, activeLimit: Int = 1): JSONObject {
         require(activeLimit == 1) { "Initial Android active_limit must be 1" }
-        if (profile.backend == "android_gguf") requireAndroidDiagnosticCoordinator()
+        if (profile.backend == "android_gguf") requireAndroidCoordinator(profile.production)
         val body = JSONObject()
             .put("node_id", nodeId)
             .put("role", "worker")
@@ -80,7 +87,7 @@ class P3WorkerClient(
 
     /** Re-register only after the coordinator explicitly reports unknown node. */
     fun heartbeatOrRegister(profile: P3NodeProfile): String {
-        if (profile.backend == "android_gguf") requireAndroidDiagnosticCoordinator()
+        if (profile.backend == "android_gguf") requireAndroidCoordinator(profile.production)
         if (Thread.currentThread().isInterrupted) throw InterruptedException("Heartbeat stopped")
         try {
             heartbeat()
@@ -321,6 +328,7 @@ data class P3NodeProfile(
     val platform: String,
     val samplingContract: String,
     val workerVersion: String,
+    val production: Boolean = false,
 ) {
     init {
         require(backend.isNotBlank() && modelId.isNotBlank())
@@ -337,6 +345,7 @@ data class P3NodeProfile(
         .put("platform", platform)
         .put("sampling_contract", samplingContract)
         .put("worker_version", workerVersion)
+        .put("execution_mode", if (production) "production" else "diagnostic")
 }
 
 data class P3ClaimedTask(
