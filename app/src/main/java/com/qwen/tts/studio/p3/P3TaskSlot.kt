@@ -1,0 +1,62 @@
+package com.qwen.tts.studio.p3
+
+import android.os.SystemClock
+
+/**
+ * One in-flight synthesis attempt per Android worker.
+ * The Manager owns retries and lease expiry; this slot prevents local
+ * cross-task mixups and duplicate concurrent execution, not server replay.
+ */
+class P3TaskSlot(private val profile: P3NodeProfile) {
+    class Ticket internal constructor(
+        val task: P3ClaimedTask,
+        val referenceId: String,
+        val audioSha256: String,
+        val textSha256: String,
+        internal val expiresElapsedMs: Long,
+    )
+
+    private var active: Ticket? = null
+    private var lastFinishedAttempt: Pair<String, String>? = null
+
+    @Synchronized
+    fun reserve(task: P3ClaimedTask): Ticket {
+        check(active == null) { "Worker already has an active attempt" }
+        require(task.taskId.isNotBlank() && task.attemptId.isNotBlank() &&
+            task.leaseToken.isNotBlank() && task.attemptNo > 0) { "Missing attempt identity" }
+        require(task.backend == profile.backend && task.modelId == profile.modelId &&
+            task.modelFingerprint == profile.modelFingerprint) { "Task model identity mismatch" }
+        require(lastFinishedAttempt != (task.taskId to task.attemptId)) { "Repeated completed attempt" }
+        val payload = org.json.JSONObject(task.payload.toString())
+        val referenceId = payload.getString("reference_id")
+        val audioHash = payload.getString("reference_audio_sha256")
+        val textHash = payload.getString("reference_text_sha256")
+        require(referenceId.isNotBlank() && audioHash.matches(Regex("[0-9a-f]{64}")) &&
+            textHash.matches(Regex("[0-9a-f]{64}"))) { "Invalid reference identity" }
+        require(task.deadlineEpochSeconds.isFinite() && task.timeoutSeconds > 0) { "Invalid task deadline" }
+        val remaining = task.deadlineEpochSeconds * 1000.0 - System.currentTimeMillis()
+        require(remaining > 0) { "Task lease expired" }
+        val budget = minOf(remaining, task.timeoutSeconds * 1000.0).toLong()
+        val ticket = Ticket(task.copy(payload = payload), referenceId, audioHash, textHash,
+            SystemClock.elapsedRealtime() + budget)
+        active = ticket
+        return ticket
+    }
+
+    @Synchronized
+    fun requireCurrent(ticket: Ticket) {
+        check(active === ticket) { "Attempt no longer owns the worker slot" }
+        check(SystemClock.elapsedRealtime() < ticket.expiresElapsedMs) { "Task lease expired" }
+    }
+
+    /** Release only the exact reservation, even after timeout or failure. */
+    @Synchronized
+    fun release(ticket: Ticket, acknowledged: Boolean) {
+        check(active === ticket) { "Cannot release another attempt" }
+        if (acknowledged) lastFinishedAttempt = ticket.task.taskId to ticket.task.attemptId
+        active = null
+    }
+
+    @Synchronized
+    fun isBusy(): Boolean = active != null
+}
