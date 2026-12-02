@@ -312,12 +312,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var engine: QwenEngine? = null
     @Volatile private var nativeDeviceLost = false
+    private val p3EngineOwner = Any()
+    private var p3NativeActive = false
+    private var p3DeferredRelease = false
 
     // A2.30.6: do not destroy or call into a poisoned Vulkan context.
     // Native resources intentionally survive until the process is restarted.
     private fun releaseEngineSafely() {
-        if (!nativeDeviceLost) engine?.close()
-        engine = null
+        synchronized(p3EngineOwner) {
+            if (p3NativeActive) {
+                p3DeferredRelease = true
+                return
+            }
+            if (!nativeDeviceLost) engine?.close()
+            engine = null
+        }
     }
 
     private var generatedAudio: FloatArray? = null
@@ -2135,6 +2144,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             check(isModelReady(variant) && profile.modelId == variant.id) {
                 "Diagnostic model does not match selected Studio model"
             }
+            synchronized(p3EngineOwner) {
+                check(!p3NativeActive)
+                p3NativeActive = true
+            }
             startBusy("P3 isolated diagnostic", resetSynthesis = true)
             try {
                 withContext(Dispatchers.IO) {
@@ -2181,9 +2194,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runner.executeDiagnostic(task)
                 }
             } finally {
+                synchronized(p3EngineOwner) {
+                    p3NativeActive = false
+                    if (p3DeferredRelease) {
+                        p3DeferredRelease = false
+                        releaseEngineSafely()
+                    }
+                }
                 stopBusyTicker()
                 _uiState.update { it.copy(busy = false,
-                    loaded = if (nativeDeviceLost) false else it.loaded,
+                    loaded = if (nativeDeviceLost || engine == null) false else it.loaded,
                     activeBackendName = if (nativeDeviceLost) null else it.activeBackendName,
                     status = if (nativeDeviceLost) "Vulkan device lost; restart app" else "P3 diagnostic ended") }
             }
