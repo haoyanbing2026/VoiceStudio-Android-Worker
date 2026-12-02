@@ -39,7 +39,10 @@ static int32_t to_model_kind(const std::string & model_type) {
 static qwen3_tts::tts_params convert_params(qwen3_tts_params_t params) {
     qwen3_tts::tts_params p;
     p.max_audio_tokens = params.max_audio_tokens;
-    p.temperature = params.temperature;
+    // The upstream sampler uses temperature <= 0 as its deterministic argmax path.
+    // Keep the requested temperature in the JNI/profile layer; map only at this
+    // native boundary so both Talker and Code Predictor apply do_sample=false.
+    p.temperature = params.do_sample ? params.temperature : 0.0f;
     p.seed = params.seed;
     p.top_p = params.top_p;
     p.top_k = params.top_k;
