@@ -14,7 +14,8 @@ import android.os.Looper
 /**
  * Explicitly started diagnostic service; never registers or claims production
  * work. Start from a visible Activity only. No boot receiver or sticky restart.
- * dataSync is time-limited on Android 15+; stop when the platform requests it.
+ * Dedicated user-visible compute worker service, currently health-only.
+ * specialUse does not guarantee survival under OS or vendor power management.
  */
 class P3HealthService : Service() {
     private var lifecycle: P3WorkerLifecycle? = null
@@ -54,7 +55,7 @@ class P3HealthService : Service() {
             NotificationChannel(CHANNEL_ID, "VoiceStudio Worker", NotificationManager.IMPORTANCE_LOW)
         )
         startForeground(NOTIFICATION_ID, notification("CONNECTING"),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            if (android.os.Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
         lifecycle = P3WorkerLifecycle(client).also { it.start() }
         handler.post(refresh)
         return START_NOT_STICKY
