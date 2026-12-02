@@ -27,7 +27,7 @@ data class P3WorkerProfile(
     val workerVersion: String,
 ) {
     fun validate() {
-        require(backend.isNotBlank()) { "P3 backend is required" }
+        require(backend == ANDROID_BACKEND) { "Unsupported Android P3 backend: $backend" }
         require(modelId.isNotBlank()) { "P3 model_id is required" }
         require(modelFingerprint.matches(Regex("(?i)[0-9a-f]{64}"))) {
             "P3 model_fingerprint must be a SHA-256 hex digest"
@@ -49,6 +49,7 @@ data class P3WorkerProfile(
     }
 
     companion object {
+        const val ANDROID_BACKEND = "qwen3_tts_cpp"
         const val ANDROID_PLATFORM = "android-arm64"
         const val ANDROID_SAMPLING_CONTRACT = "voicestudio-qwen3-android-native-v1"
     }
@@ -60,6 +61,10 @@ data class P3NodeControl(
     val updateVersion: String?,
     val raw: JSONObject,
 )
+
+internal object P3AndroidQualification {
+    const val MANAGER_SIDE_ANDROID_QUALIFICATION_DEPLOYED = false
+}
 
 class P3HttpException(
     val statusCode: Int,
@@ -82,7 +87,6 @@ class P3WorkerClient(
     private val activeLimit: Int = 1,
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
-    private val allowRemoteAndroidRegistration: Boolean = false,
 ) {
     private val baseUrl: String = normalizeBaseUrl(baseUrl)
 
@@ -107,7 +111,7 @@ class P3WorkerClient(
     }
 
     fun register(): JSONObject {
-        if (!isLoopback(baseUrl) && !allowRemoteAndroidRegistration) {
+        if (!isLoopback(baseUrl) && !P3AndroidQualification.MANAGER_SIDE_ANDROID_QUALIFICATION_DEPLOYED) {
             throw IllegalStateException(
                 "Android production registration is disabled until Manager-side Android qualification is deployed"
             )
