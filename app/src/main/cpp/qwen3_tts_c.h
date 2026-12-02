@@ -36,6 +36,7 @@ typedef struct {
     // Values <= 0 keep the native default.
     float vocoder_left_context_sec;
     int64_t seed;
+    int32_t do_sample; // 1 = stochastic sampling, 0 = deterministic argmax
 } qwen3_tts_params_t;
 
 typedef struct {
