@@ -25,7 +25,7 @@ class P3SamplingProfile private constructor(
         return QwenEngine.NativeParams(
             languageId = languageId,
             maxAudioTokens = audioFrameBudget,
-            temperature = temperature,
+            temperature = if (doSample) temperature else 0.0f,
             topP = topP,
             topK = topK,
             repetitionPenalty = repetitionPenalty,
@@ -33,7 +33,7 @@ class P3SamplingProfile private constructor(
         )
     }
 
-    /** Mirrors the existing Studio frame-budget policy; no new decoder limit. */
+    /** Worker maps the coordinator token budget to the native generation-frame budget. */
     fun paramsForTask(task: P3ClaimedTask): QwenEngine.NativeParams {
         val text = task.payload.getString("text")
         require(text.isNotBlank()) { "Empty task text" }
@@ -50,10 +50,7 @@ class P3SamplingProfile private constructor(
             "russian" -> 2069
             else -> throw IllegalArgumentException("Unsupported task language")
         }
-        require(doSample) { "Greedy native execution is not yet qualified" }
-        val count = text.codePointCount(0, text.length)
-        val safetyFrames = ((count.toLong() + 15L) * 12L).coerceIn(360L, 8192L).toInt()
-        return nativeParams(languageId, minOf(requestedMaxNewTokens, safetyFrames))
+        return nativeParams(languageId, requestedMaxNewTokens)
     }
 
     companion object {
