@@ -27,7 +27,7 @@ data class P3WorkerProfile(
     val workerVersion: String,
 ) {
     fun validate() {
-        require(backend == ANDROID_BACKEND) { "Unsupported Android P3 backend: $backend" }
+        require(backend.isNotBlank()) { "P3 backend is required" }
         require(modelId.isNotBlank()) { "P3 model_id is required" }
         require(modelFingerprint.matches(Regex("(?i)[0-9a-f]{64}"))) {
             "P3 model_fingerprint must be a SHA-256 hex digest"
