@@ -1189,6 +1189,51 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                         std::fclose(f);
                     }
                 }
+                // A2.30.6: validate tiled pointwise projections and their
+                // time-column concatenation before allocator reuse.
+                if (t->op == GGML_OP_MUL_MAT && std::strncmp(t->name,"a2306_pw_tile_",14)==0) {
+                    auto * w=t->src[0]; auto * x=t->src[1];
+                    bool valid=w && x && ggml_is_contiguous(w) && ggml_is_contiguous(x) &&
+                        ggml_is_contiguous(t) && t->type==GGML_TYPE_F32 &&
+                        (w->type==GGML_TYPE_F16 || w->type==GGML_TYPE_F32) &&
+                        (x->type==GGML_TYPE_F16 || x->type==GGML_TYPE_F32) &&
+                        w->ne[0]==x->ne[0] && w->ne[0]>0 && w->ne[0]<=65536 &&
+                        w->ne[1]>0 && x->ne[1]>0 && x->ne[1]<=256 &&
+                        t->ne[0]==w->ne[1] && t->ne[1]==x->ne[1];
+                    double e2=0,r2=0,peak=0;
+                    if(valid) {
+                        const size_t k=w->ne[0];
+                        std::vector<float> a(k),b(k);
+                        std::vector<ggml_fp16_t> h(k);
+                        auto read_row=[&](ggml_tensor * v,int64_t row,std::vector<float> & dst) {
+                            if(v->type==GGML_TYPE_F32) ggml_backend_tensor_get(v,dst.data(),row*v->nb[1],k*sizeof(float));
+                            else {
+                                ggml_backend_tensor_get(v,h.data(),row*v->nb[1],k*sizeof(ggml_fp16_t));
+                                for(size_t j=0;j<k;++j) dst[j]=ggml_fp16_to_fp32(h[j]);
+                            }
+                        };
+                        for(int64_t col : {int64_t(0),x->ne[1]-1}) {
+                            read_row(x,col,b);
+                            for(int64_t row : {int64_t(0),w->ne[1]-1}) {
+                                read_row(w,row,a);
+                                double ref=0;
+                                for(size_t j=0;j<k;++j) ref+=(double)a[j]*b[j];
+                                float actual=0;
+                                ggml_backend_tensor_get(t,&actual,col*t->nb[1]+row*sizeof(float),sizeof(float));
+                                if(!std::isfinite(ref)||!std::isfinite(actual)) valid=false;
+                                const double d=actual-ref;
+                                e2+=d*d;r2+=ref*ref;peak=std::max(peak,std::abs(d));
+                            }
+                        }
+                    }
+                    const double rel=std::sqrt(e2/std::max(r2,1e-20));
+                    valid=valid && std::isfinite(rel) && (rel<=0.02 || peak<=0.001);
+                    if(profile.path) if(FILE * f=std::fopen(profile.path,"a")) {
+                        std::fprintf(f,"A2306_PW_GATE index=%d status=%s relative_rmse=%.9g max_abs=%.9g\n",i,valid?"PASS":"FAIL",rel,peak);
+                        std::fclose(f);
+                    }
+                    if(!valid) {error_msg="A2306 tiled pointwise numerical gate failed";return false;}
+                }
                 if (projection_probe) matmul_oracle(t,"A",i);
                 col2im_oracle(t,"A",i);
                 concat_oracle(t,"A",i);
