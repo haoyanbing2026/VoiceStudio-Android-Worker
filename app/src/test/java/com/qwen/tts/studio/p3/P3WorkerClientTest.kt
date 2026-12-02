@@ -59,7 +59,7 @@ class P3WorkerClientTest {
     }
 
     private fun profile() = P3WorkerProfile(
-        backend = P3WorkerProfile.ANDROID_BACKEND,
+        backend = "lab_transport",
         modelId = "local-test-model",
         modelFingerprint = sha256("local-test-model"),
         workerVersion = "a2.31-lab",
