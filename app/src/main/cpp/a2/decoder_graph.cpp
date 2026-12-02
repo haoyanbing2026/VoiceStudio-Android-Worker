@@ -419,8 +419,78 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
 
     ggml_set_name(cur, "pre_tfm_reshaped");
 
+    // A2.30.6: pointwise projections are independent across time columns.
+    // Bound the GPU submission size without changing convolution context or
+    // the reduction dimension. Keep the short-input and CPU paths unchanged.
+    auto bounded_pw = [&](ggml_tensor * w, ggml_tensor * x) -> ggml_tensor * {
+        constexpr int64_t tile = 256;
+        if (!w || !x || x->ne[1] <= 512 || x->ne[2] != 1 || x->ne[3] != 1 ||
+            w->ne[2] != 1 || w->ne[3] != 1 || !ggml_is_contiguous(x))
+            return ggml_mul_mat(ctx0, w, x);
+        std::vector<ggml_tensor *> parts;
+        for (int64_t pos = 0; pos < x->ne[1]; pos += tile) {
+            auto * slice = ggml_view_2d(ctx0, x, x->ne[0],
+                std::min<int64_t>(tile, x->ne[1] - pos), x->nb[1], pos * x->nb[1]);
+            auto * mm = ggml_mul_mat(ctx0, w, slice);
+            ggml_format_name(mm, "a2306_pw_tile_%lld", (long long)pos);
+            parts.push_back(mm);
+        }
+        while (parts.size() > 1) {
+            std::vector<ggml_tensor *> next;
+            for (size_t j = 0; j < parts.size(); j += 2)
+                next.push_back(j + 1 < parts.size() ? ggml_concat(ctx0, parts[j], parts[j+1], 1) : parts[j]);
+            parts.swap(next);
+        }
+        if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE"))
+            if (FILE * f = std::fopen(path, "a")) {
+                std::fprintf(f, "A2306_PW_TILED frames=%lld columns=%lld tile=256 output_width=%lld\n",
+                    (long long)n_frames, (long long)x->ne[1], (long long)w->ne[1]);
+                std::fclose(f);
+            }
+        return parts.front();
+    };
+    auto bounded_upsample = [&](ggml_tensor * x, const auto & block) -> ggml_tensor * {
+        const int64_t channels = x->ne[1];
+        auto * x2 = ggml_reshape_2d(ctx0, x, x->ne[0], channels);
+        // Same causal transposed convolution as the upstream helper.
+        auto * xt = ggml_cont(ctx0, ggml_transpose(ctx0, x2));
+        auto * col = ggml_mul_mat(ctx0, block.conv_w_perm, xt);
+        x2 = ggml_col2im_1d(ctx0, col, 2, channels, 0);
+        if (block.conv_b) x2 = ggml_add(ctx0, x2, ggml_reshape_2d(ctx0, block.conv_b, 1, channels));
+        const int64_t length = x2->ne[0];
+        x = ggml_reshape_3d(ctx0, x2, length, channels, 1);
+        auto * residual = x;
+        if (block.dwconv_w) {
+            x = ggml_pad_ext(ctx0, x, 6, 0, 0, 0, 0, 0, 0, 0);
+            x = ggml_conv_1d_dw(ctx0, as_f16_conv_weight(ctx0, block.dwconv_w), x, 1, 0, 1);
+            if (block.dwconv_b) x = ggml_add(ctx0, x, ggml_reshape_3d(ctx0, block.dwconv_b, 1, channels, 1));
+        }
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3));
+        if (block.norm_w && block.norm_b) {
+            x = ggml_norm(ctx0, x, 1e-6f);
+            x = ggml_mul(ctx0, x, block.norm_w);
+            x = ggml_add(ctx0, x, block.norm_b);
+        }
+        x = bounded_pw(block.pwconv1_w, x);
+        if (block.pwconv1_b) x = ggml_add(ctx0, x, block.pwconv1_b);
+        x = ggml_gelu(ctx0, x);
+        x = bounded_pw(block.pwconv2_w, x);
+        if (block.pwconv2_b) x = ggml_add(ctx0, x, block.pwconv2_b);
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3));
+        if (block.gamma) {
+            auto * gamma = ggml_reshape_3d(ctx0, block.gamma, 1, channels, 1);
+            x = ggml_mul(ctx0, x, ggml_repeat(ctx0, gamma,
+                ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, length, channels, 1)));
+        }
+        return ggml_add(ctx0, residual, x);
+    };
+    const char * staged = std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY");
     for (int i = 0; i < 2; ++i) {
-        cur = apply_upsample_block(ctx0, cur, model.upsample[i], i);
+        const auto & block = model.upsample[i];
+        cur = staged && std::strcmp(staged, "1") == 0 && state.backend_cpu &&
+            n_frames > 256 && block.conv_w_perm
+            ? bounded_upsample(cur, block)
+            : apply_upsample_block(ctx0, cur, block, i);
         if (i == 0 && std::getenv("VOICESTUDIO_DECODER_UPSAMPLE_ONLY")) ggml_set_name(cur, "a289_upsample_0");
     }
 
