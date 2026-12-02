@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.net.wifi.WifiManager
 import androidx.core.content.ContextCompat
 import com.qwen.tts.android.MainActivity
 import java.io.File
@@ -29,6 +30,8 @@ class P3HealthService : Service() {
     private var lastError = ""
     private var lastProgressPublish = 0L
     private var cpuLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var bootRestoreRequested = false
     private var production = true
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
@@ -62,6 +65,10 @@ class P3HealthService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.getBooleanExtra(EXTRA_BOOT_RESTORE, false) == true) {
+            bootRestoreRequested = true
+            recordBootRestore("SERVICE_STARTED", "")
+        }
         if (intent?.action == ACTION_STOP) {
             P3WorkerSettings.setEnabled(this, false)
             stopping = true
@@ -143,6 +150,7 @@ class P3HealthService : Service() {
         check(resident == null && !stopping)
         ensureForeground()
         acquireCpuLock()
+        acquireWifiLock()
         nodeId = client.nodeId
         production = profile.production
         retryCount = 0
@@ -205,6 +213,24 @@ class P3HealthService : Service() {
         )
     }
 
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        val manager = getSystemService(WifiManager::class.java)
+        wifiLock = manager.createWifiLock(WifiManager.WIFI_MODE_FULL, "VoiceStudio:CoordinatorWifi")
+            .apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+    }
+
+    private fun recordBootRestore(status: String, detail: String) {
+        getSharedPreferences("p3_worker_settings", MODE_PRIVATE).edit()
+            .putLong("last_boot_restore_epoch", System.currentTimeMillis())
+            .putString("last_boot_restore_status", status)
+            .putString("last_boot_restore_detail", detail.take(160))
+            .apply()
+    }
+
     private fun acquireCpuLock() {
         if (cpuLock?.isHeld == true) return
         cpuLock = getSystemService(PowerManager::class.java)
@@ -216,6 +242,9 @@ class P3HealthService : Service() {
     }
 
     private fun publishResident(event: String) {
+        if (bootRestoreRequested && (event.startsWith("heartbeat_failed") || event.startsWith("session_failed:"))) {
+            recordBootRestore("RETRYING", event.substringAfter(':').take(120))
+        }
         if (event.startsWith("progress:")) {
             val fields = event.split(":")
             frames = fields.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: return
@@ -251,7 +280,13 @@ class P3HealthService : Service() {
                 lastError = event.substringAfter(':')
                 if (startedAt == 0L) detail = "RETRYING"
             }
-            event == "REGISTERED" -> if (startedAt == 0L) detail = event
+            event == "REGISTERED" -> {
+                if (startedAt == 0L) detail = event
+                if (bootRestoreRequested) {
+                    recordBootRestore("CONNECTED", "")
+                    bootRestoreRequested = false
+                }
+            }
             event == "ACKNOWLEDGED" -> Unit
             else -> detail = event
         }
@@ -346,6 +381,8 @@ class P3HealthService : Service() {
         resident = null
         cpuLock?.let { if (it.isHeld) it.release() }
         cpuLock = null
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
         nodeId = ""
         P3WorkerStatus.clear()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -364,6 +401,7 @@ class P3HealthService : Service() {
         const val EXTRA_URL = "coordinator_url"
         const val EXTRA_TOKEN = "bearer_token"
         const val EXTRA_NODE = "node_id"
+        const val EXTRA_BOOT_RESTORE = "boot_restore"
         private const val CHANNEL_ID = "p3_worker"
         private const val NOTIFICATION_ID = 3131
     }

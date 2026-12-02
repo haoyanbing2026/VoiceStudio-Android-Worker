@@ -3678,6 +3678,16 @@ private fun P3WorkerPanel() {
     var showSettings by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val live by com.qwen.tts.studio.p3.P3WorkerStatus.state.collectAsState()
+    var bootRestoreInfo by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences("p3_worker_settings", android.content.Context.MODE_PRIVATE)
+        val status = prefs.getString("last_boot_restore_status", "").orEmpty()
+        val detail = prefs.getString("last_boot_restore_detail", "").orEmpty()
+        val epoch = prefs.getLong("last_boot_restore_epoch", 0L)
+        if (epoch > 0L) {
+            bootRestoreInfo = "上次开机恢复：$status" + if (detail.isNotBlank()) "（$detail）" else ""
+        }
+    }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val service = com.qwen.tts.studio.p3.P3HealthService::class.java
     val actions = com.qwen.tts.studio.p3.P3HealthService.Companion
@@ -3841,13 +3851,20 @@ private fun P3WorkerPanel() {
             if (live.lastError.isNotBlank()) {
                 Text("最近状态：${live.lastError}", style = MaterialTheme.typography.bodySmall)
             }
-            if (android.os.Build.MANUFACTURER.contains("HUAWEI", ignoreCase = true) ||
-                android.os.Build.MANUFACTURER.contains("HONOR", ignoreCase = true)) {
+            val manufacturer = android.os.Build.MANUFACTURER
+            val brand = android.os.Build.BRAND
+            if (manufacturer.contains("HONOR", ignoreCase = true) || brand.contains("HONOR", ignoreCase = true)) {
                 Text(
-                    "华为后台保护：手机管家 > 应用启动管理 > VoiceStudio Worker，关闭自动管理并开启自动启动、关联启动、后台运行；再将应用加入最近任务锁定，并开启“休眠时保持网络连接”。",
+                    "荣耀后台保护：应用启动管理中开启自启动、关联启动和后台活动；在最近任务中锁定应用，并开启休眠时保持网络连接。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else if (manufacturer.contains("HUAWEI", ignoreCase = true) || brand.contains("HUAWEI", ignoreCase = true)) {
+                Text(
+                    "华为后台保护：应用启动管理中开启自启动、关联启动和后台活动；在最近任务中锁定应用，并开启休眠时保持网络连接。",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            if (bootRestoreInfo.isNotBlank()) Text(bootRestoreInfo, style = MaterialTheme.typography.bodySmall)
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
         }
     }
