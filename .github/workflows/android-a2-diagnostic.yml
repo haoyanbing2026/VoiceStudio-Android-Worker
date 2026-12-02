@@ -2,7 +2,7 @@ name: Android A2 Diagnostic Build
 
 on:
   push:
-    branches: [android-a2]
+    branches: [android-a2.31-p3]
     paths:
       - 'app/**'
       - 'tools/check_predictor_audit.py'
@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: "Trusted development branch (android-a2)"
+        description: "Trusted isolated P3 development branch"
         required: true
-        default: "android-a2"
+        default: "android-a2.31-p3"
         type: string
 
 permissions:
@@ -28,8 +28,8 @@ jobs:
           REQUESTED_REF: ${{ inputs.source_ref || github.ref_name }}
           EVENT_REF: ${{ github.ref }}
         run: |
-          test "$REQUESTED_REF" = android-a2
-          test "$EVENT_REF" = refs/heads/android-a2
+          test "$REQUESTED_REF" = android-a2.31-p3
+          test "$EVENT_REF" = refs/heads/android-a2.31-p3
 
       - name: Checkout A2 source
         uses: actions/checkout@v4
