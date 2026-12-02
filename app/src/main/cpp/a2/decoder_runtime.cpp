@@ -1712,7 +1712,8 @@ bool AudioTokenizerDecoder::decode(const int32_t * codes, int32_t n_frames,
                                 bound = false; break;
                             }
 if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C",i);
-                            if (bound) col2im_oracle(node,"C",i);
+                            if (bound && n_frames > 256 && (!f_conv_gate(node,i) || !f_seam_gate(node,i))) { bound=false; break; }
+                             if (bound) col2im_oracle(node,"C",i);
                 if (bound) concat_oracle(node,"C",i);
                 if (bound) im2col_oracle(node,"C",i);
                                                         decoder_stage("A2814_C_NODE_HEALTH_OK", i);
@@ -1791,7 +1792,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     d_ok = timed_compute(&view, 'D', i) == GGML_STATUS_SUCCESS;
                                     if (d_ok) { timed_sync(i); d_ok = health_probe(); }
                                     if (d_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
-                            if (d_ok) col2im_oracle(node,"D",i);
+                            if (d_ok && n_frames > 256) d_ok = f_conv_gate(node,i) && f_seam_gate(node,i);
+                             if (d_ok) col2im_oracle(node,"D",i);
                 if (d_ok) concat_oracle(node,"D",i);
                 if (d_ok) im2col_oracle(node,"D",i);
                             if (d_ok) decoder_stage("A2815_D_NODE_HEALTH_OK", i);
@@ -1873,7 +1875,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                         e_ok = timed_compute(&view, 'E', i) == GGML_STATUS_SUCCESS;
                                         if (e_ok) { timed_sync(i); e_ok = health_probe(); }
                                         if (e_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"E",i);
-                            if (e_ok) col2im_oracle(node,"E",i);
+                            if (e_ok && n_frames > 256) e_ok = f_conv_gate(node,i) && f_seam_gate(node,i);
+                             if (e_ok) col2im_oracle(node,"E",i);
                 if (e_ok) concat_oracle(node,"E",i);
                 if (e_ok) im2col_oracle(node,"E",i);
                             if (e_ok) decoder_stage("A2816_E_NODE_HEALTH_OK", i);
@@ -1931,7 +1934,8 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 auto * source = ggml_graph_get_tensor(ge, "a2816_dec3_output");
                                 bool f_ok = true;
                                 const char * split_f = std::getenv("VOICESTUDIO_DECODER_F_SPLIT");
-                                const bool split = split_f && std::strcmp(split_f,"1")==0;
+                                const bool split = n_frames > 256 || (split_f && std::strcmp(split_f,"1")==0);
+                                 if (n_frames > 256) decoder_stage("A2306_LONG_F_SPLIT", n_frames);
                                 struct FSubstageEnv {
                                     std::string old;
                                     bool had = false;
@@ -2144,7 +2148,7 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     bool ok = false;
                                     // Opt-in until tiled output has passed independent numerical validation.
                                     const char * tiled = std::getenv("VOICESTUDIO_DECODER_FINAL_TILED");
-                                    if (tiled && std::strcmp(tiled, "1") == 0 && source &&
+                                    if ((n_frames > 256 || (tiled && std::strcmp(tiled, "1") == 0)) && source &&
                                         source->type == GGML_TYPE_F32 && ggml_is_contiguous(source) &&
                                         source->ne[0] == (int64_t)n_frames * 1920) {
                                         gr.release();
