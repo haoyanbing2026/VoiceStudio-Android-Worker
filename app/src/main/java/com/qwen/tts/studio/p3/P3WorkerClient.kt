@@ -286,14 +286,35 @@ class P3WorkerClient(
         require(resultIdentity.optString("audio_sha256") == actualAudioHash) {
             "P3 result audio SHA256 does not match the WAV"
         }
-        require(resultIdentity.optInt("sample_rate", 0) == 24000 &&
-            resultIdentity.optInt("channels", 0) == 1 &&
-            resultIdentity.optInt("frames", 0) > 0
-        ) { "P3 result must be non-empty 24 kHz mono audio" }
+        val wavInfo = P3WavInspector.inspect(wavFile)
+        require(resultIdentity.optInt("sample_rate", 0) == wavInfo.sampleRate &&
+            resultIdentity.optInt("channels", 0) == wavInfo.channels &&
+            resultIdentity.optLong("frames", 0L) == wavInfo.frames
+        ) { "P3 result WAV metadata does not match the actual PCM file" }
         require(resultIdentity.optString("sampling_contract") == P3WorkerProfile.ANDROID_SAMPLING_CONTRACT) {
             "P3 Android sampling contract mismatch"
         }
-        require(resultIdentity.optBoolean("seed_applied", false)) { "P3 result does not certify the assigned seed" }
+        require(resultIdentity.optString("sampling_profile") in setOf("D1", "D4", "CUSTOM")) {
+            "P3 sampling profile is invalid"
+        }
+        require(isSha256(resultIdentity.optString("sampling_parameters_sha256"))) {
+            "P3 sampling parameter SHA256 is invalid"
+        }
+        require(resultIdentity.optString("subtalker_policy") == P3SamplingContract.SUBTALKER_POLICY) {
+            "P3 subtalker policy mismatch"
+        }
+        val requested = resultIdentity.optJSONObject("sampling_parameters_requested")
+            ?: throw IllegalArgumentException("P3 requested sampling parameters are missing")
+        val applied = resultIdentity.optJSONObject("sampling_parameters_applied")
+            ?: throw IllegalArgumentException("P3 applied sampling parameters are missing")
+        val unsupported = resultIdentity.optJSONObject("sampling_parameters_unsupported")
+            ?: throw IllegalArgumentException("P3 unsupported sampling parameters are missing")
+        require(unsupported.length() == 0 && sameJsonScalars(requested, applied)) {
+            "P3 Android sampling receipt is incomplete or differs from the request"
+        }
+        require(resultIdentity.optBoolean("seed_applied", false) &&
+            resultIdentity.optLong("seed", Long.MIN_VALUE) == resultIdentity.optLong("seed_requested", Long.MAX_VALUE)
+        ) { "P3 result does not certify the assigned seed" }
 
         val metadata = JSONObject()
             .put("node_id", nodeId)
@@ -402,6 +423,23 @@ class P3WorkerClient(
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private fun sameJsonScalars(left: JSONObject, right: JSONObject): Boolean {
+        if (left.length() != right.length()) return false
+        val keys = left.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (!right.has(key)) return false
+            val a = left.opt(key)
+            val b = right.opt(key)
+            if (a == null || b == null || a === JSONObject.NULL || b === JSONObject.NULL) {
+                if (a !== b) return false
+            } else if (a.toString() != b.toString()) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun isSha256(value: String): Boolean =
