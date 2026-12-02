@@ -2112,6 +2112,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Isolated diagnostic adapter. Call only from the owning ViewModel on Main;
+     * the busy state excludes ordinary Studio operations while JNI runs on IO.
+     * Never called by the foreground health service or a production claim loop.
+     */
+    suspend fun runP3Diagnostic(
+        client: com.qwen.tts.studio.p3.P3WorkerClient,
+        task: com.qwen.tts.studio.p3.P3ClaimedTask,
+        profile: com.qwen.tts.studio.p3.P3NodeProfile,
+    ): com.qwen.tts.studio.p3.P3TaskRunner.DiagnosticResult =
+        withContext(Dispatchers.Main.immediate) {
+            check(!_uiState.value.busy && !_uiState.value.downloading && !nativeDeviceLost)
+            val state = _uiState.value
+            check(state.selectedBackendId == "hybrid" &&
+                state.predictorThreads == validatedPredictorThreads &&
+                state.predictorFusions == validatedPredictorFusions &&
+                state.generationThreads == 0 && state.decoderThreads == 0) {
+                "Select the validated Hybrid profile before Worker diagnostic"
+            }
+            val variant = selectedVariant()
+            check(isModelReady(variant) && profile.modelId == variant.id) {
+                "Diagnostic model does not match selected Studio model"
+            }
+            startBusy("P3 isolated diagnostic", resetSynthesis = true)
+            try {
+                withContext(Dispatchers.IO) {
+                    val cache = com.qwen.tts.studio.p3.P3ReferenceCache(
+                        File(getApplication<Application>().filesDir, "p3-reference-cache"))
+                    val runner = com.qwen.tts.studio.p3.P3TaskRunner(
+                        client, cache, com.qwen.tts.studio.p3.P3TaskSlot(profile),
+                        object : com.qwen.tts.studio.p3.P3TaskRunner.Runtime {
+                            override fun synthesize(request: com.qwen.tts.studio.p3.P3TaskRunner.Request):
+                                com.qwen.tts.studio.p3.P3TaskRunner.Output {
+                                val native = ensureEngineLoaded(variant)
+                                val prompt = iclPrompt(native, state.copy(
+                                    iclWav = request.reference.audio.absolutePath,
+                                    iclText = request.reference.text.readText(Charsets.UTF_8),
+                                    useIcl = true), variant, org.json.JSONObject())
+                                val trace = File.createTempFile("p3-", ".stages", cacheDirForP3())
+                                val policy = stagedDecoderPolicy() + mapOf(
+                                    "VOICESTUDIO_DECODER_TRACE" to trace.absolutePath)
+                                val previous = policy.keys.associateWith { android.system.Os.getenv(it) }
+                                try {
+                                    policy.forEach { (key, value) -> android.system.Os.setenv(key, value, true) }
+                                    val outcome = native.synthesizeIcl(request.text, prompt.absolutePath, request.params)
+                                    val lost = outcome.errorMsg.orEmpty().contains("DeviceLost", true) ||
+                                        outcome.errorMsg.orEmpty().contains("VK_ERROR_DEVICE_LOST", true) ||
+                                        trace.useLines { lines -> lines.any { it.contains("DeviceLost", true) ||
+                                            it.contains("VK_ERROR_DEVICE_LOST", true) } }
+                                    if (lost) {
+                                        nativeDeviceLost = true
+                                        error("Vulkan DeviceLost; restart app")
+                                    }
+                                    return com.qwen.tts.studio.p3.P3TaskRunner.Output(outcome, native.getIclTermination())
+                                } catch (e: Exception) {
+                                    if (e.message.orEmpty().contains("DeviceLost", true) ||
+                                        e.message.orEmpty().contains("VK_ERROR_DEVICE_LOST", true)) nativeDeviceLost = true
+                                    throw e
+                                } finally {
+                                    previous.forEach { (key, value) ->
+                                        if (value == null) android.system.Os.unsetenv(key)
+                                        else android.system.Os.setenv(key, value, true)
+                                    }
+                                }
+                            }
+                        })
+                    runner.executeDiagnostic(task)
+                }
+            } finally {
+                stopBusyTicker()
+                _uiState.update { it.copy(busy = false,
+                    loaded = if (nativeDeviceLost) false else it.loaded,
+                    activeBackendName = if (nativeDeviceLost) null else it.activeBackendName,
+                    status = if (nativeDeviceLost) "Vulkan device lost; restart app" else "P3 diagnostic ended") }
+            }
+        }
+
+    private fun cacheDirForP3(): File =
+        File(getApplication<Application>().filesDir, "p3-diagnostics").apply { mkdirs() }
+
     private fun stagedDecoderPolicy() = mapOf(
         "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
         "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
