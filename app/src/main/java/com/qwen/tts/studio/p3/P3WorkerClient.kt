@@ -185,6 +185,228 @@ class P3WorkerClient(
             ?: throw IllegalStateException("P3 claim response task is not an object")
     }
 
+    /**
+     * Downloads a reference asset to a temporary file, verifies both the
+     * server's X-Content-SHA256 header and the bytes, then atomically publishes it.
+     */
+    fun downloadReference(
+        referenceId: String,
+        kind: String,
+        audioSha256: String,
+        textSha256: String,
+        targetFile: java.io.File,
+    ): java.io.File {
+        require(referenceId.isNotBlank()) { "P3 reference_id is required" }
+        require(kind == "audio" || kind == "text") { "P3 reference kind must be audio or text" }
+        require(isSha256(audioSha256) && isSha256(textSha256)) { "Invalid P3 reference SHA256" }
+        val expected = if (kind == "audio") audioSha256.lowercase(Locale.ROOT) else textSha256.lowercase(Locale.ROOT)
+        if (targetFile.isFile && targetFile.length() > 0L &&
+            sha256File(targetFile) == expected
+        ) return targetFile
+
+        val query = "reference_id=" + URLEncoder.encode(referenceId, StandardCharsets.UTF_8.name()) +
+            "&kind=" + kind +
+            "&audio_sha256=" + audioSha256.lowercase(Locale.ROOT) +
+            "&text_sha256=" + textSha256.lowercase(Locale.ROOT)
+        val connection = openConnection("GET", "/api/p3/reference?$query")
+        val limit = if (kind == "audio") MAX_REFERENCE_AUDIO_BYTES else MAX_REFERENCE_TEXT_BYTES
+        val temp = java.io.File(targetFile.parentFile ?: java.io.File("."), targetFile.name + ".part")
+        try {
+            val status = connection.responseCode
+            if (status !in 200..299) throw httpError(connection, status)
+            val headerHash = connection.getHeaderField("X-Content-SHA256")?.lowercase(Locale.ROOT)
+            if (headerHash != expected) throw IllegalStateException("P3 reference response hash header mismatch")
+            val contentLength = connection.contentLengthLong
+            if (contentLength > limit) throw IllegalStateException("P3 reference asset exceeds $limit bytes")
+            temp.parentFile?.mkdirs()
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            connection.inputStream.use { input ->
+                java.io.FileOutputStream(temp).use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > limit) throw IllegalStateException("P3 reference asset exceeds $limit bytes")
+                        digest.update(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                    output.flush()
+                    output.fd.sync()
+                }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            if (actual != expected || (contentLength >= 0L && total != contentLength)) {
+                throw IllegalStateException("P3 reference asset integrity check failed")
+            }
+            try {
+                java.nio.file.Files.move(
+                    temp.toPath(), targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                java.nio.file.Files.move(
+                    temp.toPath(), targetFile.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+            return targetFile
+        } finally {
+            connection.disconnect()
+            temp.delete()
+        }
+    }
+
+    /**
+     * Streams a WAV to the P3 result receiver. The metadata envelope and audio
+     * hash are checked locally before the lease-bearing upload is sent.
+     */
+    fun uploadResult(
+        wavFile: java.io.File,
+        taskId: String,
+        attemptId: String,
+        leaseToken: String,
+        resultIdentity: JSONObject,
+    ): JSONObject {
+        require(wavFile.isFile && wavFile.length() in 1..MAX_RESULT_WAV_BYTES) {
+            "P3 result WAV is missing, empty or exceeds the 100 MiB limit"
+        }
+        require(taskId.isNotBlank() && attemptId.isNotBlank() && leaseToken.isNotBlank()) {
+            "P3 result lease identity is incomplete"
+        }
+        require(resultIdentity.optString("backend") == profile.backend) { "P3 result backend mismatch" }
+        require(resultIdentity.optString("model_id") == profile.modelId) { "P3 result model_id mismatch" }
+        require(resultIdentity.optString("model_fingerprint") == profile.modelFingerprint) {
+            "P3 result model fingerprint mismatch"
+        }
+        require(isSha256(resultIdentity.optString("text_sha256"))) { "P3 result text SHA256 is invalid" }
+        val actualAudioHash = sha256File(wavFile)
+        require(resultIdentity.optString("audio_sha256") == actualAudioHash) {
+            "P3 result audio SHA256 does not match the WAV"
+        }
+        require(resultIdentity.optInt("sample_rate", 0) == 24000 &&
+            resultIdentity.optInt("channels", 0) == 1 &&
+            resultIdentity.optInt("frames", 0) > 0
+        ) { "P3 result must be non-empty 24 kHz mono audio" }
+        require(resultIdentity.optString("sampling_contract") == P3WorkerProfile.ANDROID_SAMPLING_CONTRACT) {
+            "P3 Android sampling contract mismatch"
+        }
+        require(resultIdentity.optBoolean("seed_applied", false)) { "P3 result does not certify the assigned seed" }
+
+        val metadata = JSONObject()
+            .put("node_id", nodeId)
+            .put("task_id", taskId)
+            .put("attempt_id", attemptId)
+            .put("lease_token", leaseToken)
+            .put("result_identity", resultIdentity)
+        val connection = openConnection("POST", "/api/p3/result").apply {
+            doOutput = true
+            setRequestProperty("Content-Type", "audio/wav")
+            setRequestProperty("X-P3-Metadata", metadata.toString())
+            setFixedLengthStreamingMode(wavFile.length())
+        }
+        try {
+            wavFile.inputStream().use { input ->
+                connection.outputStream.use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        copied += count
+                        if (copied > wavFile.length()) throw IllegalStateException("WAV changed during P3 upload")
+                        output.write(buffer, 0, count)
+                    }
+                    if (copied != wavFile.length()) throw IllegalStateException("WAV truncated during P3 upload")
+                }
+            }
+            val status = connection.responseCode
+            val body = if (status in 200..299) connection.inputStream else connection.errorStream
+            val response = body?.use { readBounded(it, MAX_JSON_RESPONSE_BYTES) }.orEmpty()
+            if (status !in 200..299) {
+                val detail = try { JSONObject(response).optString("message").ifBlank { JSONObject(response).optString("error") } }
+                    catch (_: Exception) { response.take(500) }
+                throw P3HttpException(status, response, "P3 result upload HTTP $status: $detail")
+            }
+            return JSONObject(response)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun reportFailure(taskId: String, attemptId: String, leaseToken: String, errorType: String, message: String): JSONObject {
+        require(taskId.isNotBlank() && attemptId.isNotBlank() && leaseToken.isNotBlank())
+        require(errorType.isNotBlank())
+        return requestJson(
+            "POST",
+            "/api/p3/fail",
+            JSONObject()
+                .put("node_id", nodeId)
+                .put("task_id", taskId)
+                .put("attempt_id", attemptId)
+                .put("lease_token", leaseToken)
+                .put("error_type", errorType)
+                .put("message", message.take(2000)),
+        )
+    }
+
+    fun reportSpeed(sampleChars: Int, durationSeconds: Double): JSONObject {
+        require(sampleChars > 0 && durationSeconds.isFinite() && durationSeconds > 0.0)
+        return requestJson(
+            "POST",
+            "/api/p3/metrics/speed",
+            JSONObject()
+                .put("node_id", nodeId)
+                .put("sample_chars", sampleChars)
+                .put("duration_seconds", durationSeconds)
+                .put("seconds_per_100_chars", durationSeconds * 100.0 / sampleChars),
+        )
+    }
+
+    private fun openConnection(method: String, path: String): HttpURLConnection {
+        require(path.startsWith("/") && !path.startsWith("//") &&
+            !path.contains('\r') && !path.contains('\n')
+        ) { "Invalid P3 API path" }
+        return (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            useCaches = false
+            instanceFollowRedirects = false
+            setRequestProperty("Authorization", "Bearer $bearerToken")
+            setRequestProperty("Accept", "application/json")
+        }
+    }
+
+    private fun httpError(connection: HttpURLConnection, status: Int): P3HttpException {
+        val body = connection.errorStream?.use { readBounded(it, 64 * 1024) }.orEmpty()
+        val detail = try {
+            val json = JSONObject(body)
+            json.optString("message").ifBlank { json.optString("error") }
+        } catch (_: Exception) {
+            body.take(500)
+        }
+        return P3HttpException(status, body, "P3 HTTP $status: $detail")
+    }
+
+    private fun sha256File(file: java.io.File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private fun isSha256(value: String): Boolean =
+        value.matches(Regex("(?i)[0-9a-f]{64}"))
+
     private fun requestJson(method: String, path: String, body: JSONObject? = null): JSONObject {
         val raw = request(method, path, body?.toString()?.toByteArray(StandardCharsets.UTF_8))
         return try {
@@ -255,6 +477,9 @@ class P3WorkerClient(
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_READ_TIMEOUT_MS = 30_000
         const val MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024
+        const val MAX_REFERENCE_AUDIO_BYTES = 100L * 1024 * 1024
+        const val MAX_REFERENCE_TEXT_BYTES = 1024L * 1024
+        const val MAX_RESULT_WAV_BYTES = 100L * 1024 * 1024
 
         internal fun normalizeBaseUrl(value: String): String {
             val uri = URI(value.trim())
