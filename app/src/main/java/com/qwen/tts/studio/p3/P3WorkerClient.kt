@@ -97,6 +97,9 @@ class P3WorkerClient(
         require(connectTimeoutMs in 1..120_000) { "Invalid P3 connect timeout" }
         require(readTimeoutMs in 1..300_000) { "Invalid P3 read timeout" }
         profile.validate()
+        check(isLoopback(baseUrl) || P3AndroidQualification.MANAGER_SIDE_ANDROID_QUALIFICATION_DEPLOYED) {
+            "Remote Android P3 access is disabled until Manager-side Android qualification is deployed"
+        }
     }
 
     fun health(): JSONObject {
