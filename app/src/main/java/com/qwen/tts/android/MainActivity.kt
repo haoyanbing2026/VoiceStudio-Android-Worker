@@ -2580,7 +2580,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // Explicit build-time unlock: re-enable only for a dedicated Studio test build.
-private const val ENABLE_STUDIO_DIAGNOSTICS = false
+internal const val ENABLE_STUDIO_DIAGNOSTICS = false
 
 internal fun stagedDecoderPolicy() = mapOf(
         "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
