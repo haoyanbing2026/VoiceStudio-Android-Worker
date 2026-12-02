@@ -393,10 +393,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedCpuThreads = threads, cpuThreads = threads) }
         _uiState.update { restoreSession(it) }
         refreshModelState()
-        readIclAudit()?.let { audit ->
+        // Defer until all ViewModel properties (including AtomicFile) are initialized.
+        viewModelScope.launch {
+            kotlinx.coroutines.yield()
+            val audit = readIclAudit() ?: return@launch
             val path = audit.optString("codec_checkpoint_path")
-            if (path.isNotBlank() && File(path).isFile && audit.optString("application_status") != "saved") {
-                _uiState.update { it.copy(status = "Interrupted audio available: open Settings to recover on CPU") }
+            if (path.isBlank() || !File(path).isFile || audit.optString("application_status") == "saved") return@launch
+            _uiState.update { it.copy(status = "Interrupted audio available: open Settings to recover on CPU") }
+            val lost = audit.optJSONObject("staged_gpu_gate")?.optBoolean("device_lost") == true ||
+                audit.optString("error").contains("DeviceLost", true) ||
+                audit.optString("error").contains("VK_ERROR_DEVICE_LOST", true)
+            if (lost && !audit.optBoolean("auto_cpu_recovery_attempted") &&
+                !_uiState.value.busy && !_uiState.value.downloading) {
+                audit.put("auto_cpu_recovery_attempted", true)
+                saveIclAudit(audit)
+                runCodecRecovery(false)
             }
         }
         viewModelScope.launch {
@@ -898,6 +909,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             stageFile.appendText("\nTEST_AUDIO_RETURNED samples=${audio.size}\n")
                             require(audio.isNotEmpty() && audio.all { it.isFinite() }) { "Decoder returned empty or non-finite samples" }
+                            if (!probe) {
+                                val maxSeconds = maxOf(30L, text.codePointCount(0, text.length).toLong() + 15L)
+                                require(audio.size.toLong() <= maxSeconds * 24000L) { "Recovered audio exceeds duration safety limit" }
+                                require(audio.maxOf { kotlin.math.abs(it) } <= 1.001f &&
+                                    audio.any { kotlin.math.abs(it) > 1e-6f }) { "Recovered waveform out of range or silent" }
+                            }
                             if (chunkDec0) {
                                 check(stageFile.useLines { lines -> lines.any { it.startsWith("A224_DEC0_CHUNK applied=1 ") } }) { "DEC0 chunk policy was not applied" }
                             }
@@ -1008,7 +1025,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 generatedAudio = audio
                 val elapsed = SystemClock.elapsedRealtime() - started
                 _uiState.update { it.copy(status = "Recovered speech ready; saving history", sampleRate = 24000, sampleCount = audio.size, synthesisMillis = elapsed) }
+                audit.put("recovery_backend", if (graphHandoff) "GPU" else "CPU")
+                audit.put("recovery_samples", audio.size)
+                updateIclFinal(audit, "recovery_save_pending")
                 persistGeneratedAudio(text, audio, 24000, if (graphHandoff) "GPU Graph A-G" else "Recovered Full ICL", null, elapsed, audit).join()
+                if (audit.optString("application_status") != "saved") {
+                    _uiState.update { it.copy(busy = false, decoderTestState = "FAILED", decoderTestMessage = "Recovered audio could not be saved; checkpoint retained") }
+                    saveDecoderTestState()
+                    return@fold
+                }
                 _uiState.update { it.copy(busy = false, decoderTestState = "SUCCESS", decoderTestStage = "Completed", decoderTestElapsedMillis = SystemClock.elapsedRealtime() - started, decoderTestMessage = "Recovered ${audio.size} samples") }
                 saveDecoderTestState()
                 playAudio()
