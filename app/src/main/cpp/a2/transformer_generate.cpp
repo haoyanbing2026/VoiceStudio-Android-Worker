@@ -320,6 +320,13 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
     std::vector<int32_t> frame_codes(cfg.n_codebooks);
     std::vector<int32_t> generated_cb0_tokens;
     transformer_sampling_state sampling{resolve_sampling_seed(seed), 0};
+    // P3 uses a fixed Android predictor baseline independently of Talker controls.
+    // Standalone Studio retains the historically validated shared-parameter path.
+    const char * p3_mode = std::getenv("VOICESTUDIO_P3_INDEPENDENT_PREDICTOR");
+    const bool independent_predictor = p3_mode && std::strcmp(p3_mode, "1") == 0;
+    const float predictor_temperature = independent_predictor ? 0.9f : temperature;
+    const int32_t predictor_top_k = independent_predictor ? 50 : top_k;
+    const float predictor_top_p = independent_predictor ? 1.0f : top_p;
     const int32_t suppress_start = std::min(cfg.code_pred_vocab_size, cfg.codec_vocab_size);
 
     bool reached_eos = false;
@@ -440,7 +447,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
     { A26StageTimer stage{a26_stage_ms[2]};
         A2304PredictorThreads::Guard predictor_thread_guard(predictor_threads);
         if (!predict_codes_autoregressive(predictor_hidden, frame_codes[0], codes_1_15,
-                                          temperature, top_k, top_p,
+                                          predictor_temperature, predictor_top_k, predictor_top_p,
                                           sampling.seed, &sampling.subseq, frame)) {
             return false;
         }
@@ -581,10 +588,13 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
     std::snprintf(p3_receipt, sizeof(p3_receipt),
         "{\"temperature\":%.9g,\"top_k\":%d,\"top_p\":%.9g,\"repetition_penalty\":%.9g,"
         "\"seed_requested\":\"%lld\",\"seed_resolved\":\"%llu\",\"max_audio_frames\":%d,"
-        "\"language_id\":%d,\"sampling_enabled\":%s,\"predictor_uses_shared_sampling\":true}",
+        "\"language_id\":%d,\"sampling_enabled\":%s,\"predictor_uses_shared_sampling\":%s,"
+        "\"predictor_temperature\":%.9g,\"predictor_top_k\":%d,\"predictor_top_p\":%.9g}",
         double(temperature), int(top_k), double(top_p), double(repetition_penalty),
         static_cast<long long>(seed), static_cast<unsigned long long>(sampling.seed),
-        int(max_len), int(language_id), temperature > 0.0f ? "true" : "false");
+        int(max_len), int(language_id), temperature > 0.0f ? "true" : "false",
+        independent_predictor ? "false" : "true", double(predictor_temperature),
+        int(predictor_top_k), double(predictor_top_p));
     p3_sampling_evidence = p3_receipt;
     fprintf(stderr, "[A2] termination=EOS language_id=%d frames=%zu\n", language_id, output.size() / cfg.n_codebooks);
     return true;

@@ -146,7 +146,9 @@ internal class P3ResidentRuntime(
         check(!closed && !poisoned && !processPoisoned) { "Resident runtime unavailable; restart after DeviceLost" }
         val dir = File(files, "p3-diagnostics").apply { mkdirs() }
         val trace = File.createTempFile("resident-", ".stages", dir)
-        val policy = stagedDecoderPolicy() + ("VOICESTUDIO_DECODER_TRACE" to trace.absolutePath)
+        val policy = stagedDecoderPolicy() + mapOf(
+            "VOICESTUDIO_DECODER_TRACE" to trace.absolutePath,
+            "VOICESTUDIO_P3_INDEPENDENT_PREDICTOR" to "1")
         val previous = policy.keys.associateWith { Os.getenv(it) }
         try {
             val native = load()
