@@ -164,7 +164,7 @@ jobs:
           import re, sys
           from pathlib import Path
           text = Path("app/build.gradle.kts").read_text(encoding="utf-8")
-          match = re.search(r'^\\s*versionName\\s*=\\s*"([^"]+)"', text, re.MULTILINE)
+          match = re.search(r'^\s*versionName\s*=\s*"([^"]+)"', text, re.MULTILINE)
           if not match:
               raise SystemExit("Unable to read versionName from app/build.gradle.kts")
           version = match.group(1).replace("${vsBuildCommit.take(12)}", sys.argv[1][:12])
