@@ -117,7 +117,10 @@ object P3TaskParser {
         }
 
         val seeds = config.optJSONArray("attempt_seeds")
-        val seed = if (seeds != null && attemptNo - 1 < seeds.length()) {
+        val seed = if (seeds != null) {
+            require(attemptNo - 1 < seeds.length()) {
+                "P3 task is missing the coordinator-assigned seed for this attempt"
+            }
             seeds.getLong(attemptNo - 1)
         } else {
             config.getLong("seed")
