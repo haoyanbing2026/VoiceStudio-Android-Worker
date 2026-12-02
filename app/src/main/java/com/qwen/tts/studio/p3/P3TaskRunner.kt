@@ -16,6 +16,7 @@ class P3TaskRunner(
     private val slot: P3TaskSlot,
     private val runtime: Runtime,
     private val taskWakeLock: P3TaskWakeLock? = null,
+    private val onPhase: (String) -> Unit = {},
 ) {
     interface Runtime {
         fun synthesize(request: Request): Output
@@ -57,9 +58,11 @@ class P3TaskRunner(
             val current = ticket.task
             val profile = P3SamplingProfile.fromTask(current)
             val params = profile.paramsForTask(current)
+            phase("REFERENCE")
             val reference = client.ensureReference(ticket.referenceId, ticket.audioSha256,
                 ticket.textSha256, cache)
             slot.requireCurrent(ticket)
+            phase("SYNTHESIZING")
             val output = runtime.synthesize(Request(current.payload.getString("text"), reference, params))
             slot.requireCurrent(ticket)
             val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination)
@@ -73,14 +76,23 @@ class P3TaskRunner(
             val result = DiagnosticResult(wav, receipt)
             if (upload != null) {
                 slot.requireCurrent(ticket)
+                phase("UPLOADING")
                 upload(current, result)
                 acknowledged = true
             }
+            phase(if (acknowledged) "ACKNOWLEDGED" else "DIAGNOSTIC_COMPLETE")
             return result
+        } catch (error: Exception) {
+            phase("FAILED")
+            throw error
         } finally {
             try { taskWakeLock?.close() }
             finally { slot.release(ticket, acknowledged = acknowledged) }
         }
+    }
+
+    private fun phase(value: String) {
+        try { onPhase(value) } catch (_: Exception) { }
     }
 
     companion object {
