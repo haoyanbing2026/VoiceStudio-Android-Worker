@@ -13,10 +13,11 @@ class P3SamplingProfile private constructor(
     val temperature: Float,
     val repetitionPenalty: Float,
     val seed: Long,
+    val topK: Int,
+    val topP: Float,
+    val requestedMaxNewTokens: Int,
+    val doSample: Boolean,
 ) {
-    val topK = 50
-    val topP = 1.0f
-    val requestedMaxNewTokens = 8192
 
     /** Frame budget must be supplied by the existing validated Android runtime policy. */
     fun nativeParams(languageId: Int, audioFrameBudget: Int): QwenEngine.NativeParams {
@@ -49,6 +50,7 @@ class P3SamplingProfile private constructor(
             "russian" -> 2069
             else -> throw IllegalArgumentException("Unsupported task language")
         }
+        require(doSample) { "Greedy native execution is not yet qualified" }
         val count = text.codePointCount(0, text.length)
         val safetyFrames = ((count.toLong() + 15L) * 12L).coerceIn(360L, 8192L).toInt()
         return nativeParams(languageId, minOf(requestedMaxNewTokens, safetyFrames))
@@ -61,23 +63,12 @@ class P3SamplingProfile private constructor(
                 "Production profile cannot be combined with candidate variation"
             }
             require(cfg.getString("subtalker_policy") == "backend_default_unmodified") { "Unsupported subtalker policy" }
-            val id = cfg.getString("sampling_profile")
-            val (temperature, penalty, hash) = when (id) {
-                "D1" -> Triple(1.10, 1.05, "4fce2499c98051616cf369ba4c71d8d18ad1175aa1c44bc7681aab43648c4562")
-                "D4" -> Triple(1.05, 1.00, "5b2258170b742375286b3a6bba0bf73b89ffede2538c109fe6b2763054713860")
-                else -> throw IllegalArgumentException("Unsupported production sampling profile")
-            }
+            val id = cfg.getString("sampling_profile").trim().uppercase(java.util.Locale.ROOT)
             val p = cfg.getJSONObject("sampling_parameters")
-            require(p.length() == 6 &&
-                p.opt("do_sample") == true &&
-                number(p, "temperature") == temperature &&
-                number(p, "top_k") == 50.0 &&
-                number(p, "top_p") == 1.0 &&
-                number(p, "repetition_penalty") == penalty &&
-                number(p, "max_new_tokens") == 8192.0 &&
-                cfg.getString("sampling_parameters_sha256") == hash) {
-                "Non-canonical production sampling profile"
-            }
+            val hash = canonicalHash(id, p)
+            require(cfg.getString("sampling_parameters_sha256") == hash) { "Sampling parameter hash mismatch" }
+            val temperature = number(p, "temperature")
+            val penalty = number(p, "repetition_penalty")
             val seeds = cfg.optJSONArray("attempt_seeds")
             val index = task.attemptNo - 1
             require(index >= 0)
@@ -91,12 +82,64 @@ class P3SamplingProfile private constructor(
             require(raw is Int || raw is Long) { "Attempt seed must be an integer" }
             val seed = (raw as Number).toLong()
             require(seed >= 0) { "Invalid deterministic seed" }
-            return P3SamplingProfile(id, hash, temperature.toFloat(), penalty.toFloat(), seed)
+            return P3SamplingProfile(id, hash, temperature.toFloat(), penalty.toFloat(), seed,
+                p.getInt("top_k"), p.getDouble("top_p").toFloat(), p.getInt("max_new_tokens"), p.getBoolean("do_sample"))
+        }
+
+        /** Python json.dumps(sort_keys=True,separators=(",",":")) for the fixed schema.
+         * Preserve integer versus floating-point JSON representation; never hash Float JNI values.
+         */
+        internal fun canonicalHash(id: String, p: JSONObject): String {
+            require(id in setOf("D1", "D4", "CUSTOM"))
+            val keys = listOf("do_sample", "max_new_tokens", "repetition_penalty", "temperature", "top_k", "top_p")
+            require(p.length() == keys.size && keys.all { p.has(it) })
+            require(p.get("do_sample") is Boolean)
+            require(number(p, "temperature") > 0 && number(p, "temperature") <= 2)
+            require(number(p, "top_p") > 0 && number(p, "top_p") <= 1)
+            require(number(p, "repetition_penalty") in 0.5..2.0)
+            for ((key, range) in listOf("top_k" to 0..500, "max_new_tokens" to 1..32768)) {
+                val value = p.get(key)
+                require((value is Int || value is Long) && (value as Number).toLong() in range.first.toLong()..range.last.toLong())
+            }
+            if (id != "CUSTOM") {
+                require(p.getBoolean("do_sample") && p.getInt("top_k") == 50 &&
+                    number(p, "top_p") == 1.0 && p.getInt("max_new_tokens") == 8192 &&
+                    number(p, "temperature") == if (id == "D1") 1.10 else 1.05)
+                require(number(p, "repetition_penalty") == if (id == "D1") 1.05 else 1.0)
+            }
+            val parameters = keys.joinToString(",", "{", "}") { key ->
+                JSONObject.quote(key) + ":" + pythonScalar(p.get(key))
+            }
+            val canonical = "{\"parameters\":" + parameters + ",\"profile_id\":\"" + id +
+                "\",\"schema\":\"voicestudio-qwen3-sampling-v1\",\"subtalker_policy\":\"backend_default_unmodified\"}"
+            return java.security.MessageDigest.getInstance("SHA-256")
+                .digest(canonical.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
+
+        private fun pythonScalar(v: Any): String {
+            if (v is Boolean || v is Int || v is Long) return v.toString()
+            require(v is Number)
+            val d = v.toDouble()
+            require(d.isFinite())
+            // Find the shortest decimal that round-trips to the same binary64.
+            val exact = java.math.BigDecimal(d)
+            val decimal = (1..17).asSequence().map {
+                exact.round(java.math.MathContext(it, java.math.RoundingMode.HALF_EVEN)).stripTrailingZeros()
+            }.first { it.toDouble() == d }
+            val exponent = decimal.precision() - decimal.scale() - 1
+            if (exponent < -4 || exponent >= 16) {
+                val mantissa = decimal.movePointLeft(exponent).stripTrailingZeros().toPlainString()
+                return mantissa + "e" + (if (exponent < 0) "-" else "+") +
+                    kotlin.math.abs(exponent).toString().padStart(2, '0')
+            }
+            val plain = decimal.toPlainString()
+            return if (plain.contains('.')) plain else plain + ".0"
         }
 
         private fun number(p: JSONObject, key: String): Double {
             val v = p.get(key)
-            require(v is Number) { "Invalid numeric sampling parameter" }
+            require(v is Number && v.toDouble().isFinite()) { "Invalid numeric sampling parameter" }
             return v.toDouble()
         }
     }
