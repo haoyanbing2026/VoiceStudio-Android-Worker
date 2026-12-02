@@ -81,16 +81,18 @@ object P3TaskParser {
         require(text.isNotBlank()) { "P3 task text is empty" }
         val textSha = sha256(text)
         val projectId = payload.optString("project_id")
-        val segmentId = payload.optString("segment_id")
         val referenceId = payload.getString("reference_id")
         val referenceAudioSha = payload.getString("reference_audio_sha256").lowercase(Locale.ROOT)
         val referenceTextSha = payload.getString("reference_text_sha256").lowercase(Locale.ROOT)
-        require(projectId.isNotBlank() && segmentId.isNotBlank() && referenceId.isNotBlank())
+        require(projectId.isNotBlank() && referenceId.isNotBlank())
         require(isSha256(referenceAudioSha) && isSha256(referenceTextSha)) {
             "P3 reference identity is incomplete"
         }
 
         val config = payload.getJSONObject("generation_config")
+        val segmentId = payload.optString("segment_id").ifBlank {
+            config.optString("p3_speech_index")
+        }
         val language = config.optString("language").ifBlank { "Chinese" }
         val languageId = config.optInt("language_id", languageIds[language.trim().lowercase(Locale.ROOT)] ?: -1)
         require(languageId in languageIds.values) { "Unsupported Android P3 language: $language" }
