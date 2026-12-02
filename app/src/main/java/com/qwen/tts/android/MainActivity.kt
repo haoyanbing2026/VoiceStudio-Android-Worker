@@ -3687,10 +3687,15 @@ private fun P3DiagnosticPanel() {
     val live by com.qwen.tts.studio.p3.P3WorkerStatus.state.collectAsState()
     val running = live.phase != com.qwen.tts.studio.p3.P3WorkerLifecycle.Phase.STOPPED &&
         live.phase != com.qwen.tts.studio.p3.P3WorkerLifecycle.Phase.CLOSED
-    val liveLabel = when (live.phase.name) {
+    val liveLabel = when (live.detail.takeUnless { it == "STOPPED" } ?: live.phase.name) {
+        "REFERENCE" -> "准备参考语音"
+        "SYNTHESIZING" -> "正在合成"
+        "UPLOADING" -> "正在回传 WAV"
+        "STOPPING" -> "正在停止"
+        "FAILED" -> "任务异常"
         "CONNECTING" -> "正在连接"
         "REACHABLE" -> "总控可达（诊断模式）"
-        "REGISTERED" -> "已注册（诊断模式）"
+        "REGISTERED" -> if (live.production) "在线空闲（正式生产）" else "在线空闲（隔离测试）"
         "RETRYING" -> "断线重连"
         else -> "已停止"
     }
@@ -3698,14 +3703,20 @@ private fun P3DiagnosticPanel() {
     val actions = com.qwen.tts.studio.p3.P3HealthService.Companion
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("P3 Worker — health diagnostic", style = MaterialTheme.typography.titleMedium)
+            Text("VoiceStudio Worker", style = MaterialTheme.typography.titleMedium)
             Text(liveLabel, style = MaterialTheme.typography.titleLarge)
             if (live.nodeId.isNotBlank()) Text("终端：${live.nodeId}")
+            Text("本次驻留：成功 ${live.completed} · 失败 ${live.failed}")
+            if (live.detail in listOf("REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING")) {
+                Text("当前任务耗时：${live.elapsedSeconds} 秒")
+                if (live.frameBudget > 0) Text("已生成 ${live.frames} 帧 / 帧数上限 ${live.frameBudget}（非完成百分比）")
+            }
+            if (live.lastError.isNotBlank()) Text("最近异常：${live.lastError}")
             if (live.consecutiveFailures > 0) Text("连续连接失败：${live.consecutiveFailures}")
             live.lastSuccessEpochMs?.let { time ->
                 Text("最近连接成功：" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)))
             }
-            Text("隔离联调仅领取诊断任务，不领取生产任务。HTTP仅用于可信局域网。")
+            Text("正式生产与隔离测试分别启动。HTTP仅用于可信局域网。")
             OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Coordinator URL") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = node, onValueChange = { node = it }, label = { Text("Node ID") },
@@ -3781,7 +3792,7 @@ private fun P3DiagnosticPanel() {
             OutlinedButton(onClick = {
                 context.startService(android.content.Intent(context, service).setAction(actions.ACTION_STOP))
                 message = "Stop requested."
-            }, enabled = running, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker diagnostic") }
+            }, enabled = running, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker") }
             if (message.isNotBlank()) Text(message)
         }
     }

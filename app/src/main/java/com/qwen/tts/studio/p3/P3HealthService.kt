@@ -22,6 +22,22 @@ class P3HealthService : Service() {
     private var resident: P3ResidentSession? = null
     private var stopping = false
     private var nodeId = ""
+    private var production = false
+    private var detail = "CONNECTING"
+    private var frames = 0
+    private var budget = 0
+    private var startedAt = 0L
+    private var completed = 0
+    private var failed = 0
+    private var lastError = ""
+    private var lastProgressPublish = 0L
+    private val tick = object : Runnable {
+        override fun run() {
+            if (resident == null) return
+            renderResident()
+            handler.postDelayed(this, 1000L)
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
@@ -112,10 +128,12 @@ class P3HealthService : Service() {
         startForeground(NOTIFICATION_ID, notification("CONNECTING"),
             if (android.os.Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
         nodeId = client.nodeId
+        production = profile.production
+        completed = 0; failed = 0; frames = 0; budget = 0; startedAt = 0; lastError = ""
         lateinit var session: P3ResidentSession
         session = P3ResidentSession(this, client, profile, modelDir, talkerName, tokenizerName,
             onEvent = { event -> handler.post {
-                if (resident === session && !stopping) publishResident(event)
+                if (resident === session) publishResident(event)
             } },
             onFinished = { handler.post {
                 if (resident === session) {
@@ -127,6 +145,7 @@ class P3HealthService : Service() {
             acceptDiagnosticReceipt = acceptReceipt)
         resident = session
         publishResident("CONNECTING")
+        handler.post(tick)
         try { session.start() } catch (e: Exception) {
             resident = null
             shutdown()
@@ -136,37 +155,68 @@ class P3HealthService : Service() {
     }
 
     private fun publishResident(event: String) {
-        val status = when {
-            event.startsWith("attempt_failed") || event.startsWith("session_failed") ||
-                event == "FAILED" -> "FAILED"
-            event.startsWith("heartbeat_failed") || event.startsWith("claim_failed") -> "RETRYING"
-            event == "diagnostic_result_acknowledged" || event == "ACKNOWLEDGED" -> "REGISTERED"
-            else -> event
+        if (event.startsWith("progress:")) {
+            val fields = event.split(":")
+            frames = fields.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: return
+            budget = fields.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastProgressPublish >= 1000L) {
+                lastProgressPublish = now
+                renderResident()
+            }
+            return
         }
+        when {
+            event == "REFERENCE" -> {
+                startedAt = android.os.SystemClock.elapsedRealtime()
+                frames = 0; budget = 0; lastError = ""; detail = event
+            }
+            event == "diagnostic_result_acknowledged" -> {
+                completed++; startedAt = 0; detail = "REGISTERED"
+            }
+            event.startsWith("attempt_failed:") || event.startsWith("session_failed:") -> {
+                failed++; lastError = event; startedAt = 0; detail = "FAILED"
+            }
+            event.startsWith("heartbeat_failed") || event.startsWith("claim_failed") -> {
+                lastError = event
+                if (startedAt == 0L) detail = "RETRYING"
+            }
+            event == "REGISTERED" -> if (startedAt == 0L) detail = event
+            event == "ACKNOWLEDGED" -> Unit
+            else -> detail = event
+        }
+        renderResident()
+    }
+
+    private fun renderResident() {
+        val status = if (stopping) "STOPPING" else detail
         val phase = when (status) {
             "RETRYING" -> P3WorkerLifecycle.Phase.RETRYING
             "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" -> P3WorkerLifecycle.Phase.REGISTERED
             else -> P3WorkerLifecycle.Phase.CONNECTING
         }
-        P3WorkerStatus.update(P3WorkerStatus.Snapshot(phase, nodeId))
+        val elapsed = if (startedAt == 0L) 0L else (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000L
+        P3WorkerStatus.update(P3WorkerStatus.Snapshot(phase, nodeId, detail = status,
+            production = production, frames = frames, frameBudget = budget, elapsedSeconds = elapsed,
+            completed = completed, failed = failed, lastError = lastError))
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(status))
     }
 
     private fun notification(status: String): Notification {
         val icon = when (status) {
-            "REACHABLE", "REGISTERED" -> com.qwen.tts.android.R.drawable.ic_p3_online
+            "REACHABLE", "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" -> com.qwen.tts.android.R.drawable.ic_p3_online
             "RETRYING" -> com.qwen.tts.android.R.drawable.ic_p3_retry
             else -> com.qwen.tts.android.R.drawable.ic_p3_connecting
         }
         val description = when (status) {
             "REACHABLE" -> "Coordinator reachable · health check only"
-            "REGISTERED" -> "Registered · diagnostic"
+            "REGISTERED" -> if (production) "在线空闲 · 正式生产" else "在线空闲 · 隔离测试"
             "RETRYING" -> "Disconnected · reconnecting"
             "REFERENCE" -> "Preparing reference files"
-            "SYNTHESIZING" -> "Synthesizing speech"
+            "SYNTHESIZING" -> "正在合成 · $frames 帧" + if (budget > 0) " / 上限 $budget" else ""
             "UPLOADING" -> "Returning WAV"
             "STOPPING" -> "Stopping after active task"
-            "FAILED" -> "Diagnostic task failed"
+            "FAILED" -> "任务异常 · $lastError"
             else -> "Connecting to coordinator"
         }
         val open = PendingIntent.getActivity(this, 2,
@@ -180,6 +230,7 @@ class P3HealthService : Service() {
             .setSmallIcon(icon)
             .setContentTitle("VoiceStudio Worker")
             .setContentText(description)
+            .setSubText("成功 $completed · 失败 $failed")
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -196,6 +247,7 @@ class P3HealthService : Service() {
 
     private fun shutdown() {
         handler.removeCallbacks(refresh)
+        handler.removeCallbacks(tick)
         lifecycle?.close()
         lifecycle = null
         resident?.requestStop()

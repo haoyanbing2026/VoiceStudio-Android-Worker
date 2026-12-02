@@ -38,7 +38,7 @@ internal class P3ResidentSession(
                     if (stop.get()) return@execute
                     require(profile.backend == "android_gguf") { "Invalid Android backend" }
                     val owned = P3ResidentRuntime(app, modelDir, talkerName, tokenizerName,
-                        profile.modelFingerprint)
+                        profile.modelFingerprint, onProgress = { frames, max -> onEvent("progress:$frames:$max") })
                     runtime = owned
                     owned.verifyModelIdentity()
                     val cache = P3ReferenceCache(File(app.filesDir, "p3-reference-cache"))
