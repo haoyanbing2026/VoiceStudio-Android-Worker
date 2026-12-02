@@ -2212,21 +2212,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun cacheDirForP3(): File =
         File(getApplication<Application>().filesDir, "p3-diagnostics").apply { mkdirs() }
 
-    private fun stagedDecoderPolicy() = mapOf(
-        "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
-        "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
-        "VOICESTUDIO_DECODER_F_SPLIT" to "1",
-        "VOICESTUDIO_DECODER_F_TIME_TILED" to "1",
-        "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
-        "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
-        "VOICESTUDIO_DECODER_PROFILE" to "1",
-        "VOICESTUDIO_DECODER_DEEP_AUDIT" to "0",
-        "VOICESTUDIO_DECODER_SKIP_LATENT_COPY" to "0",
-        "VOICESTUDIO_DECODER_CPU_OP" to "",
-        "VOICESTUDIO_DECODER_PREFIX_ONLY" to "0",
-        "VOICESTUDIO_DEC0_CONCAT_PAD" to "0",
-        "VOICESTUDIO_DEC0_CHUNK" to "0",
-    )
 
     private fun ensureEngineLoaded(variant: ModelVariant): QwenEngine {
         check(!nativeDeviceLost) { "Vulkan device lost; restart app before further inference" }
@@ -2596,6 +2581,22 @@ class MainActivity : ComponentActivity() {
 
 // Explicit build-time unlock: re-enable only for a dedicated Studio test build.
 private const val ENABLE_STUDIO_DIAGNOSTICS = false
+
+internal fun stagedDecoderPolicy() = mapOf(
+        "VOICESTUDIO_DECODER_GRAPH_B_HANDOFF" to "1",
+        "VOICESTUDIO_DECODER_FINAL_TILED" to "1",
+        "VOICESTUDIO_DECODER_F_SPLIT" to "1",
+        "VOICESTUDIO_DECODER_F_TIME_TILED" to "1",
+        "VOICESTUDIO_DECODER_UPSAMPLE_ONLY" to "1",
+        "VOICESTUDIO_DECODER_MARK_WEIGHTS" to "1",
+        "VOICESTUDIO_DECODER_PROFILE" to "1",
+        "VOICESTUDIO_DECODER_DEEP_AUDIT" to "0",
+        "VOICESTUDIO_DECODER_SKIP_LATENT_COPY" to "0",
+        "VOICESTUDIO_DECODER_CPU_OP" to "",
+        "VOICESTUDIO_DECODER_PREFIX_ONLY" to "0",
+        "VOICESTUDIO_DEC0_CONCAT_PAD" to "0",
+        "VOICESTUDIO_DEC0_CHUNK" to "0",
+    )
 
 @Composable
 private fun WorkerOnlyApp() {
