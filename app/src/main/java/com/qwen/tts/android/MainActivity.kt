@@ -2608,7 +2608,7 @@ private fun WorkerOnlyApp() {
         ) {
             Text("VoiceStudio Worker", style = MaterialTheme.typography.headlineSmall)
             Text("Android · P3", style = MaterialTheme.typography.bodyMedium)
-            P3DiagnosticPanel()
+            P3WorkerPanel()
         }
     }
 }
@@ -3045,7 +3045,7 @@ private fun SettingsScreen(viewModel: MainViewModel) {
             }
         }
         when (section) {
-            "Worker" -> P3DiagnosticPanel()
+            "Worker" -> P3WorkerPanel()
             "Models" -> {
         ModelPanel(
             state = state,
@@ -3666,134 +3666,212 @@ private fun OutputStream.writeShortLe(value: Int) {
     write((value shr 8) and 0xff)
 }
 
-/** Explicit health-only setup. No saved credentials, registration or task claims. */
+/** Compact, persistent Worker controls. Connection credentials are saved encrypted. */
 @Composable
-private fun P3DiagnosticPanel() {
+private fun P3WorkerPanel() {
     val context = LocalContext.current
-    val prefs = remember(context) {
-        context.getSharedPreferences("p3_diagnostic", android.content.Context.MODE_PRIVATE)
-    }
-    var url by remember { mutableStateOf(prefs.getString("url", "") ?: "") }
-    var node by remember { mutableStateOf(prefs.getString("node", "android-worker-01") ?: "android-worker-01") }
-    var token by remember { mutableStateOf("") }
-    var fingerprint by remember { mutableStateOf(prefs.getString("model_fingerprint", "") ?: "") }
+    val saved = remember(context) { com.qwen.tts.studio.p3.P3WorkerSettings.load(context) }
+    var url by remember { mutableStateOf(saved.url) }
+    var tokenInput by remember { mutableStateOf("") }
+    var enabled by remember { mutableStateOf(saved.enabled) }
+    var autoStart by remember { mutableStateOf(saved.autoStart) }
+    var showSettings by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        message = if (granted) "Notification permission granted; start Worker."
-            else "Status bar icon requires notification permission. Enable it in Android settings."
-    }
     val live by com.qwen.tts.studio.p3.P3WorkerStatus.state.collectAsState()
-    val running = live.phase != com.qwen.tts.studio.p3.P3WorkerLifecycle.Phase.STOPPED &&
-        live.phase != com.qwen.tts.studio.p3.P3WorkerLifecycle.Phase.CLOSED
-    val liveLabel = when (live.detail.takeUnless { it == "STOPPED" } ?: live.phase.name) {
-        "REFERENCE" -> "准备参考语音"
-        "SYNTHESIZING" -> "正在合成"
-        "UPLOADING" -> "正在回传 WAV"
-        "STOPPING" -> "正在停止"
-        "FAILED" -> "任务异常"
-        "CONNECTING" -> "正在连接"
-        "REACHABLE" -> "总控可达（诊断模式）"
-        "REGISTERED" -> if (live.production) "在线空闲（正式生产）" else "在线空闲（隔离测试）"
-        "RETRYING" -> "断线重连"
-        else -> "已停止"
-    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val service = com.qwen.tts.studio.p3.P3HealthService::class.java
     val actions = com.qwen.tts.studio.p3.P3HealthService.Companion
-    ElevatedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("VoiceStudio Worker", style = MaterialTheme.typography.titleMedium)
-            Text(liveLabel, style = MaterialTheme.typography.titleLarge)
-            if (live.nodeId.isNotBlank()) Text("终端：${live.nodeId}")
-            Text("本次驻留：成功 ${live.completed} · 失败 ${live.failed}")
-            if (live.detail in listOf("REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING")) {
-                Text("当前任务耗时：${live.elapsedSeconds} 秒")
-                if (live.frameBudget > 0) Text("已生成 ${live.frames} 帧 / 帧数上限 ${live.frameBudget}（非完成百分比）")
-            }
-            if (live.lastError.isNotBlank()) Text("最近异常：${live.lastError}")
-            if (live.consecutiveFailures > 0) Text("连续连接失败：${live.consecutiveFailures}")
-            live.lastSuccessEpochMs?.let { time ->
-                Text("最近连接成功：" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)))
-            }
-            Text("正式生产与隔离测试分别启动。HTTP仅用于可信局域网。")
-            OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Coordinator URL") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = node, onValueChange = { node = it }, label = { Text("Node ID") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text("Bearer token") },
-                singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth())
-            if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
-                    android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                OutlinedButton(onClick = {
-                    notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                }, modifier = Modifier.fillMaxWidth()) { Text("Enable status bar notification") }
-            }
-            Button(onClick = {
-                try {
-                    com.qwen.tts.studio.p3.P3WorkerClient(url, token, node)
-                    val intent = android.content.Intent(context, service)
-                        .setAction(actions.ACTION_START)
-                        .putExtra(actions.EXTRA_URL, url.trim())
-                        .putExtra(actions.EXTRA_TOKEN, token)
-                        .putExtra(actions.EXTRA_NODE, node)
-                    ContextCompat.startForegroundService(context, intent)
-                    prefs.edit().putString("url", url.trim()).putString("node", node).apply()
-                    token = ""
-                    message = "Start requested; see Worker notification for status."
-                } catch (e: Exception) {
-                    message = "Start failed: " + e.javaClass.simpleName
+
+    val startWorker: () -> Unit = {
+        scope.launch {
+            try {
+                val current = com.qwen.tts.studio.p3.P3WorkerSettings.load(context)
+                require(current.token.isNotBlank()) { "请先在连接设置中保存总控 Token" }
+                val fingerprint = if (current.fingerprint.matches(Regex("[0-9a-f]{64}"))) {
+                    current.fingerprint
+                } else {
+                    withContext(Dispatchers.IO) {
+                        com.qwen.tts.studio.p3.P3ModelFingerprint.calculate(context)
+                    }
                 }
-            }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank(),
-                modifier = Modifier.fillMaxWidth()) { Text("Start health diagnostic") }
-            if (!ENABLE_STUDIO_DIAGNOSTICS) {
-                OutlinedTextField(value = fingerprint, onValueChange = { fingerprint = it.trim() },
-                    label = { Text("FP16 model fingerprint (SHA256)") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth())
-                Button(onClick = {
-                    try {
-                        val intent = android.content.Intent(context, service)
-                            .setAction(actions.ACTION_ISOLATED_START)
-                            .putExtra(actions.EXTRA_URL, url.trim())
-                            .putExtra(actions.EXTRA_TOKEN, token)
-                            .putExtra(actions.EXTRA_NODE, node)
-                            .putExtra(actions.EXTRA_FINGERPRINT, fingerprint)
-                        ContextCompat.startForegroundService(context, intent)
-                        prefs.edit().putString("url", url.trim()).putString("node", node)
-                            .putString("model_fingerprint", fingerprint).apply()
-                        token = ""
-                        message = "Isolated synthesis requested."
-                    } catch (e: Exception) { message = "Start failed: " + e.javaClass.simpleName }
-                }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank() &&
-                    fingerprint.matches(Regex("[0-9a-f]{64}")), modifier = Modifier.fillMaxWidth()) {
-                    Text("Start isolated synthesis (FP16)")
-                }
-                Button(onClick = {
-                    try {
-                        val intent = android.content.Intent(context, service)
-                            .setAction(actions.ACTION_PRODUCTION_START)
-                            .putExtra(actions.EXTRA_URL, url.trim())
-                            .putExtra(actions.EXTRA_TOKEN, token)
-                            .putExtra(actions.EXTRA_NODE, node)
-                            .putExtra(actions.EXTRA_FINGERPRINT, fingerprint)
-                        ContextCompat.startForegroundService(context, intent)
-                        prefs.edit().putString("url", url.trim()).putString("node", node)
-                            .putString("model_fingerprint", fingerprint).apply()
-                        token = ""
-                        message = "Production Worker requested."
-                    } catch (e: Exception) { message = "Start failed: " + e.javaClass.simpleName }
-                }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank() &&
-                    fingerprint.matches(Regex("[0-9a-f]{64}")), modifier = Modifier.fillMaxWidth()) {
-                    Text("Start production Worker (FP16)")
-                }
+                com.qwen.tts.studio.p3.P3WorkerSettings.saveConnection(
+                    context, current.url, current.nodeId, current.token, fingerprint
+                )
+                com.qwen.tts.studio.p3.P3WorkerSettings.setEnabled(context, true)
+                enabled = true
+                val intent = android.content.Intent(context, service)
+                    .setAction(actions.ACTION_PRODUCTION_START)
+                    .putExtra(actions.EXTRA_URL, current.url)
+                    .putExtra(actions.EXTRA_TOKEN, current.token)
+                    .putExtra(actions.EXTRA_NODE, current.nodeId)
+                    .putExtra(actions.EXTRA_FINGERPRINT, fingerprint)
+                ContextCompat.startForegroundService(context, intent)
+                message = "Worker 已启动，正在连接总控。"
+            } catch (e: Exception) {
+                enabled = false
+                message = "启动失败：" + (e.message ?: e.javaClass.simpleName)
             }
-            OutlinedButton(onClick = {
-                context.startService(android.content.Intent(context, service).setAction(actions.ACTION_STOP))
-                message = "Stop requested."
-            }, enabled = running, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker") }
-            if (message.isNotBlank()) Text(message)
         }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startWorker()
+        else message = "需要允许通知权限，才能显示驻留状态图标。"
+    }
+
+    fun requestStart() {
+        val current = com.qwen.tts.studio.p3.P3WorkerSettings.load(context)
+        if (current.token.isBlank()) {
+            showSettings = true
+            message = "首次使用，请保存一次总控 Token。"
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startWorker()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val current = com.qwen.tts.studio.p3.P3WorkerSettings.load(context)
+        if (current.enabled && current.autoStart && current.token.isNotBlank()) {
+            if (android.os.Build.VERSION.SDK_INT < 33 ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED) {
+                startWorker()
+            } else {
+                message = "请允许通知权限，以显示后台驻留状态。"
+            }
+        }
+    }
+
+    val statusText = when (live.detail) {
+        "REGISTERED" -> "在线空闲 · 正式生产"
+        "REFERENCE" -> "正在准备参考语音"
+        "SYNTHESIZING" -> "正在合成"
+        "UPLOADING" -> "正在回传 WAV"
+        "RETRYING" -> "断线重连 · 自动恢复中"
+        "FAILED" -> "任务异常"
+        "CONNECTING" -> if (enabled) "正在连接总控" else "已停止"
+        else -> if (enabled) "正在恢复驻留" else "已停止"
+    }
+
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("VoiceStudio Worker", style = MaterialTheme.typography.titleLarge)
+                    Text(statusText, style = MaterialTheme.typography.titleMedium)
+                    Text(com.qwen.tts.studio.p3.P3WorkerSettings.DEFAULT_NODE_ID,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(onClick = { showSettings = true }) {
+                    Icon(Icons.Default.Settings, contentDescription = "连接设置")
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Worker 运行", fontWeight = FontWeight.SemiBold)
+                    Text("连接总控并自动领取合成任务", style = MaterialTheme.typography.bodySmall)
+                }
+                androidx.compose.material3.Switch(
+                    checked = enabled,
+                    onCheckedChange = { checked ->
+                        if (checked) requestStart()
+                        else {
+                            enabled = false
+                            com.qwen.tts.studio.p3.P3WorkerSettings.setEnabled(context, false)
+                            context.startService(android.content.Intent(context, service).setAction(actions.ACTION_STOP))
+                            message = "Worker 已停止。"
+                        }
+                    }
+                )
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("开机自动恢复", fontWeight = FontWeight.SemiBold)
+                    Text("手机重启后自动恢复驻留", style = MaterialTheme.typography.bodySmall)
+                }
+                androidx.compose.material3.Switch(
+                    checked = autoStart,
+                    onCheckedChange = {
+                        autoStart = it
+                        com.qwen.tts.studio.p3.P3WorkerSettings.setAutoStart(context, it)
+                    }
+                )
+            }
+            if (live.detail in listOf("REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING")) {
+                Text("当前任务耗时：\${live.elapsedSeconds} 秒")
+                if (live.frames > 0) Text("已生成帧数：\${live.frames}")
+            }
+            Text("本次运行：成功 \${live.completed} · 失败 \${live.failed}",
+                style = MaterialTheme.typography.bodySmall)
+            if (live.lastError.isNotBlank()) {
+                Text("最近状态：\${live.lastError}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    if (showSettings) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = { Text("连接设置") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = url, onValueChange = { url = it },
+                        label = { Text("总控地址") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("终端：\${com.qwen.tts.studio.p3.P3WorkerSettings.DEFAULT_NODE_ID}",
+                        style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = tokenInput, onValueChange = { tokenInput = it },
+                        label = { Text("总控 Token") },
+                        placeholder = { Text("留空则保留已加密保存的 Token") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        if (com.qwen.tts.studio.p3.P3WorkerSettings.load(context).token.isNotBlank())
+                            "Token 已使用 Android Keystore 加密保存。"
+                        else "首次配置需要输入一次 Token。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    try {
+                        com.qwen.tts.studio.p3.P3WorkerSettings.saveConnection(
+                            context, url, com.qwen.tts.studio.p3.P3WorkerSettings.DEFAULT_NODE_ID,
+                            tokenInput.takeIf { it.isNotBlank() }
+                        )
+                        tokenInput = ""
+                        showSettings = false
+                        message = "连接设置已保存。"
+                        if (enabled) {
+                            com.qwen.tts.studio.p3.P3WorkerSettings.setEnabled(context, false)
+                            context.startService(android.content.Intent(context, service).setAction(actions.ACTION_STOP))
+                            enabled = false
+                        }
+                    } catch (e: Exception) {
+                        message = "保存失败：" + (e.message ?: e.javaClass.simpleName)
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showSettings = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }

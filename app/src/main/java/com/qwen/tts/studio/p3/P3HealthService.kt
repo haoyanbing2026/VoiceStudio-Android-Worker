@@ -7,22 +7,19 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.os.IBinder
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import com.qwen.tts.android.MainActivity
+import java.io.File
 
-/**
- * Explicitly started diagnostic service; never registers or claims production
- * work. Start from a visible Activity only. No boot receiver or sticky restart.
- * Dedicated user-visible compute worker service, currently health-only.
- * specialUse does not guarantee survival under OS or vendor power management.
- */
+/** User-visible, persistent Android production Worker. */
 class P3HealthService : Service() {
-    private var lifecycle: P3WorkerLifecycle? = null
     private var resident: P3ResidentSession? = null
     private var stopping = false
     private var nodeId = ""
-    private var production = false
     private var detail = "CONNECTING"
     private var frames = 0
     private var budget = 0
@@ -31,6 +28,9 @@ class P3HealthService : Service() {
     private var failed = 0
     private var lastError = ""
     private var lastProgressPublish = 0L
+    private var cpuLock: PowerManager.WakeLock? = null
+    private var production = true
+    private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
             if (resident == null) return
@@ -38,120 +38,174 @@ class P3HealthService : Service() {
             handler.postDelayed(this, 1000L)
         }
     }
-    private val handler = Handler(Looper.getMainLooper())
-    private val refresh = object : Runnable {
-        override fun run() {
-            val snapshot = lifecycle?.snapshot() ?: return
-            P3WorkerStatus.update(P3WorkerStatus.Snapshot(snapshot.phase, nodeId,
-                snapshot.consecutiveFailures, snapshot.lastSuccessEpochMs))
-            getSystemService(NotificationManager::class.java)
-                .notify(NOTIFICATION_ID, notification(snapshot.phase.name))
-            handler.postDelayed(this, 5_000L)
+    private val reconnect = Runnable {
+        if (stopping || !P3WorkerSettings.load(this).enabled) {
+            stopSelf()
+        } else {
+            runCatching { startProduction(P3WorkerSettings.load(this)) }
+                .onFailure {
+                    failed++
+                    lastError = it.javaClass.simpleName
+                    detail = "RETRYING"
+                    renderResident()
+                    handler.postDelayed(reconnect, retryDelay())
+                }
         }
+    }
+
+    private var retryCount = 0
+    private fun retryDelay(): Long {
+        retryCount = (retryCount + 1).coerceAtMost(6)
+        return (2_000L shl retryCount).coerceAtMost(60_000L)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            val session = resident
-            if (session != null) {
-                stopping = true
-                session.requestStop()
-                publishResident("STOPPING")
-            } else stopSelf()
-            return START_NOT_STICKY
-        }
-        if (intent?.action != ACTION_START && intent?.action != ACTION_ISOLATED_START && intent?.action != ACTION_PRODUCTION_START) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (lifecycle != null || resident != null) return START_NOT_STICKY
-        val client = try {
-            P3WorkerClient(
-                intent.getStringExtra(EXTRA_URL).orEmpty(),
-                intent.getStringExtra(EXTRA_TOKEN).orEmpty(),
-                intent.getStringExtra(EXTRA_NODE).orEmpty(),
-            )
-        } catch (_: IllegalArgumentException) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (intent.action == ACTION_ISOLATED_START || intent.action == ACTION_PRODUCTION_START) {
-            try {
-                val profile = P3NodeProfile("android_gguf", "f16",
-                    intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty(), "android-arm64",
-                    P3WorkerClient.ANDROID_EXECUTION_CONTRACT, com.qwen.tts.android.BuildConfig.VS_BUILD_COMMIT, intent.action == ACTION_PRODUCTION_START)
-                startIsolatedSession(client, profile, java.io.File(filesDir, "qwen3-tts-models/f16"),
-                    "qwen-talker-0.6b-base-F16.gguf", "qwen-tokenizer-12hz-F16.gguf") {
-                    it.optString("status") == "completed"
-                }
-            } catch (e: Exception) {
-                shutdown()
-                stopSelf()
+            P3WorkerSettings.setEnabled(this, false)
+            stopping = true
+            handler.removeCallbacks(reconnect)
+            resident?.requestStop()
+            if (resident == null) stopSelf()
+            else {
+                detail = "STOPPING"
+                renderResident()
             }
             return START_NOT_STICKY
         }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "VoiceStudio Worker", NotificationManager.IMPORTANCE_LOW)
-        )
-        startForeground(NOTIFICATION_ID, notification("CONNECTING"),
-            if (android.os.Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
-        nodeId = client.nodeId
-        P3WorkerStatus.update(P3WorkerStatus.Snapshot(P3WorkerLifecycle.Phase.CONNECTING, nodeId))
-        lifecycle = P3WorkerLifecycle(client).also { it.start() }
-        handler.post(refresh)
-        return START_NOT_STICKY
+
+        val config = if (intent?.action == ACTION_PRODUCTION_START) {
+            val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+            val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
+            val node = intent.getStringExtra(EXTRA_NODE).orEmpty()
+            val fingerprint = intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty()
+            if (url.isNotBlank() && token.isNotBlank() && node.isNotBlank() && fingerprint.isNotBlank()) {
+                P3WorkerSettings.saveConnection(this, url, node, token, fingerprint)
+                P3WorkerSettings.setEnabled(this, true)
+            }
+            P3WorkerSettings.load(this)
+        } else if (intent == null || intent.action == ACTION_RESTORE) {
+            P3WorkerSettings.load(this)
+        } else {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (!config.enabled || config.token.isBlank() ||
+            !config.fingerprint.matches(Regex("[0-9a-f]{64}"))) {
+            P3WorkerSettings.setEnabled(this, false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (resident == null) {
+            stopping = false
+            runCatching { startProduction(config) }.onFailure {
+                failed++
+                lastError = it.javaClass.simpleName
+                detail = "FAILED"
+                renderResident()
+                handler.postDelayed(reconnect, retryDelay())
+            }
+        }
+        return START_STICKY
     }
 
-    /**
-     * Service-owned diagnostic execution entry. Invoked only by an explicit
-     * isolated coordinator integration, never by the ordinary health button.
-     * Caller must have verified model identity and isolated receipt semantics.
-     */
-    internal fun startIsolatedSession(
+    private fun startProduction(config: P3WorkerSettings.Config) {
+        check(resident == null) { "Worker session already active" }
+        val client = P3WorkerClient(config.url, config.token, config.nodeId)
+        val profile = P3NodeProfile(
+            backend = "android_gguf",
+            modelId = "f16",
+            modelFingerprint = config.fingerprint,
+            platform = "android-arm64",
+            samplingContract = P3WorkerClient.ANDROID_EXECUTION_CONTRACT,
+            workerVersion = com.qwen.tts.android.BuildConfig.VS_BUILD_COMMIT,
+            production = true,
+        )
+        startWorkerSession(
+            client,
+            profile,
+            File(filesDir, "qwen3-tts-models/f16"),
+            "qwen-talker-0.6b-base-F16.gguf",
+            "qwen-tokenizer-12hz-F16.gguf",
+        )
+    }
+
+    private fun startWorkerSession(
         client: P3WorkerClient,
         profile: P3NodeProfile,
-        modelDir: java.io.File,
+        modelDir: File,
         talkerName: String,
         tokenizerName: String,
-        acceptReceipt: (org.json.JSONObject) -> Boolean,
     ) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        check(lifecycle == null && resident == null && !stopping)
-        check(!com.qwen.tts.android.ENABLE_STUDIO_DIAGNOSTICS) {
-            "Resident session requires Worker-only build"
-        }
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "VoiceStudio Worker", NotificationManager.IMPORTANCE_LOW)
-        )
-        startForeground(NOTIFICATION_ID, notification("CONNECTING"),
-            if (android.os.Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        check(resident == null && !stopping)
+        ensureForeground()
+        acquireCpuLock()
         nodeId = client.nodeId
         production = profile.production
-        completed = 0; failed = 0; frames = 0; budget = 0; startedAt = 0; lastError = ""
+        retryCount = 0
+        frames = 0
+        budget = 0
+        startedAt = 0
+        lastError = ""
+        detail = "CONNECTING"
+
         lateinit var session: P3ResidentSession
-        session = P3ResidentSession(this, client, profile, modelDir, talkerName, tokenizerName,
-            onEvent = { event -> handler.post {
-                if (resident === session) publishResident(event)
-            } },
-            onFinished = { handler.post {
-                if (resident === session) {
-                    resident = null
-                    stopping = false
-                    stopSelf()
+        session = P3ResidentSession(
+            this, client, profile, modelDir, talkerName, tokenizerName,
+            onEvent = { event ->
+                handler.post { if (resident === session) publishResident(event) }
+            },
+            onFinished = {
+                handler.post {
+                    if (resident === session) {
+                        resident = null
+                        if (stopping || !P3WorkerSettings.load(this).enabled) {
+                            stopping = false
+                            stopSelf()
+                        } else {
+                            detail = "RETRYING"
+                            lastError = if (lastError.isBlank()) "Worker loop restarted" else lastError
+                            renderResident()
+                            handler.removeCallbacks(reconnect)
+                            handler.postDelayed(reconnect, retryDelay())
+                        }
+                    }
                 }
-            } },
-            acceptDiagnosticReceipt = acceptReceipt)
+            },
+            acceptReceipt = { receipt ->
+                receipt.optString("status") == "completed"
+            },
+        )
         resident = session
         publishResident("CONNECTING")
         handler.post(tick)
-        try { session.start() } catch (e: Exception) {
-            resident = null
-            shutdown()
-            stopSelf()
-            throw e
-        }
+        session.start()
+    }
+
+    private fun ensureForeground() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "VoiceStudio Worker", NotificationManager.IMPORTANCE_LOW)
+                .setDescription("Persistent status for the VoiceStudio synthesis Worker")
+        )
+        startForeground(
+            NOTIFICATION_ID,
+            notification("CONNECTING"),
+            if (android.os.Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+        )
+    }
+
+    private fun acquireCpuLock() {
+        if (cpuLock?.isHeld == true) return
+        cpuLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceStudio:ProductionWorker")
+            .apply {
+                setReferenceCounted(false)
+                acquire()
+            }
     }
 
     private fun publishResident(event: String) {
@@ -169,16 +223,25 @@ class P3HealthService : Service() {
         when {
             event == "REFERENCE" -> {
                 startedAt = android.os.SystemClock.elapsedRealtime()
-                frames = 0; budget = 0; lastError = ""; detail = event
+                frames = 0
+                budget = 0
+                lastError = ""
+                detail = event
             }
-            event == "diagnostic_result_acknowledged" -> {
-                completed++; startedAt = 0; detail = "REGISTERED"
+            event == "worker_result_acknowledged" || event == "diagnostic_result_acknowledged" -> {
+                completed++
+                startedAt = 0
+                detail = "REGISTERED"
+                lastError = ""
             }
             event.startsWith("attempt_failed:") || event.startsWith("session_failed:") -> {
-                failed++; lastError = event; startedAt = 0; detail = "FAILED"
+                failed++
+                startedAt = 0
+                lastError = event.substringAfter(':')
+                detail = "FAILED"
             }
             event.startsWith("heartbeat_failed") || event.startsWith("claim_failed") -> {
-                lastError = event
+                lastError = event.substringAfter(':')
                 if (startedAt == 0L) detail = "RETRYING"
             }
             event == "REGISTERED" -> if (startedAt == 0L) detail = event
@@ -192,40 +255,57 @@ class P3HealthService : Service() {
         val status = if (stopping) "STOPPING" else detail
         val phase = when (status) {
             "RETRYING" -> P3WorkerLifecycle.Phase.RETRYING
-            "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" -> P3WorkerLifecycle.Phase.REGISTERED
+            "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" ->
+                P3WorkerLifecycle.Phase.REGISTERED
             else -> P3WorkerLifecycle.Phase.CONNECTING
         }
-        val elapsed = if (startedAt == 0L) 0L else (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000L
-        P3WorkerStatus.update(P3WorkerStatus.Snapshot(phase, nodeId, detail = status,
-            production = production, frames = frames, frameBudget = budget, elapsedSeconds = elapsed,
-            completed = completed, failed = failed, lastError = lastError))
+        val elapsed = if (startedAt == 0L) 0L else
+            (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000L
+        P3WorkerStatus.update(
+            P3WorkerStatus.Snapshot(
+                phase = phase,
+                nodeId = nodeId,
+                detail = status,
+                production = production,
+                frames = frames,
+                frameBudget = budget,
+                elapsedSeconds = elapsed,
+                completed = completed,
+                failed = failed,
+                lastError = lastError,
+            )
+        )
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(status))
     }
 
     private fun notification(status: String): Notification {
         val icon = when (status) {
-            "REACHABLE", "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" -> com.qwen.tts.android.R.drawable.ic_p3_online
+            "REGISTERED", "REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING" ->
+                com.qwen.tts.android.R.drawable.ic_p3_online
             "RETRYING" -> com.qwen.tts.android.R.drawable.ic_p3_retry
             else -> com.qwen.tts.android.R.drawable.ic_p3_connecting
         }
         val description = when (status) {
-            "REACHABLE" -> "Coordinator reachable · health check only"
-            "REGISTERED" -> if (production) "在线空闲 · 正式生产" else "在线空闲 · 隔离测试"
-            "RETRYING" -> "Disconnected · reconnecting"
-            "REFERENCE" -> "Preparing reference files"
+            "REGISTERED" -> "在线空闲 · 正式生产"
+            "RETRYING" -> "断线重连 · 正在恢复"
+            "REFERENCE" -> "正在准备参考语音"
             "SYNTHESIZING" -> "正在合成 · $frames 帧" + if (budget > 0) " / 上限 $budget" else ""
-            "UPLOADING" -> "Returning WAV"
-            "STOPPING" -> "Stopping after active task"
+            "UPLOADING" -> "正在回传 WAV"
+            "STOPPING" -> "正在停止"
             "FAILED" -> "任务异常 · $lastError"
-            else -> "Connecting to coordinator"
+            else -> "正在连接总控"
         }
-        val open = PendingIntent.getActivity(this, 2,
-            Intent(this, com.qwen.tts.android.MainActivity::class.java)
+        val open = PendingIntent.getActivity(
+            this, 2,
+            Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stop = PendingIntent.getService(
+            this, 1,
             Intent(this, P3HealthService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(icon)
             .setContentTitle("VoiceStudio Worker")
@@ -236,23 +316,29 @@ class P3HealthService : Service() {
             .setShowWhen(false)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+            .addAction(Notification.Action.Builder(null, "关闭 Worker", stop).build())
             .build()
     }
 
+    private fun stopWorker() {
+        stopping = true
+        handler.removeCallbacks(reconnect)
+        resident?.requestStop()
+        if (resident == null) stopSelf()
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
-        shutdown()
-        stopSelf()
+        P3WorkerSettings.setEnabled(this, false)
+        stopWorker()
     }
 
     private fun shutdown() {
-        handler.removeCallbacks(refresh)
         handler.removeCallbacks(tick)
-        lifecycle?.close()
-        lifecycle = null
+        handler.removeCallbacks(reconnect)
         resident?.requestStop()
         resident = null
-        stopping = false
+        cpuLock?.let { if (it.isHeld) it.release() }
+        cpuLock = null
         nodeId = ""
         P3WorkerStatus.clear()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -265,14 +351,13 @@ class P3HealthService : Service() {
 
     companion object {
         const val ACTION_PRODUCTION_START = "com.voicestudio.p3.PRODUCTION_START"
-        const val ACTION_ISOLATED_START = "com.voicestudio.p3.ISOLATED_START"
+        const val ACTION_RESTORE = "com.voicestudio.p3.RESTORE"
+        const val ACTION_STOP = "com.voicestudio.p3.STOP"
         const val EXTRA_FINGERPRINT = "model_fingerprint"
-        const val ACTION_START = "com.voicestudio.p3.HEALTH_START"
-        const val ACTION_STOP = "com.voicestudio.p3.HEALTH_STOP"
         const val EXTRA_URL = "coordinator_url"
         const val EXTRA_TOKEN = "bearer_token"
         const val EXTRA_NODE = "node_id"
-        private const val CHANNEL_ID = "p3_health"
+        private const val CHANNEL_ID = "p3_worker"
         private const val NOTIFICATION_ID = 3131
     }
 }

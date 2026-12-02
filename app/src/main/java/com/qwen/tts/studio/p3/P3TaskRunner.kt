@@ -5,11 +5,7 @@ import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * One isolated task execution. The injected runtime must exclusively own
- * the existing Studio engine and its process-global native policy.
- * No production service calls this runner until Manager qualification.
- */
+/** One task execution shared by the Android Worker and isolated acceptance harness. */
 class P3TaskRunner(
     private val client: P3WorkerClient,
     private val cache: P3ReferenceCache,
@@ -41,14 +37,15 @@ class P3TaskRunner(
     fun executeDiagnostic(task: P3ClaimedTask): DiagnosticResult =
         execute(task, null)
 
-    /**
-     * Explicit isolated coordinator only. The caller supplies the already
-     * verified test endpoint and owns the heartbeat and claim schedule.
-     * Never use this path against the live production Manager.
-     */
-    internal fun executeAndReturnDiagnostic(task: P3ClaimedTask,
+    /** Execute a claimed task and return its verified WAV receipt to the coordinator. */
+    internal fun executeAndReturn(task: P3ClaimedTask,
         upload: (P3ClaimedTask, DiagnosticResult) -> Unit): DiagnosticResult =
         execute(task, upload)
+
+    @Deprecated("Use executeAndReturn")
+    internal fun executeAndReturnDiagnostic(task: P3ClaimedTask,
+        upload: (P3ClaimedTask, DiagnosticResult) -> Unit): DiagnosticResult =
+        executeAndReturn(task, upload)
 
     private fun execute(task: P3ClaimedTask,
         upload: ((P3ClaimedTask, DiagnosticResult) -> Unit)?): DiagnosticResult {
@@ -71,7 +68,7 @@ class P3TaskRunner(
             require(receipt.opt("runtime_application_verified") == true &&
                 receipt.opt("seed_applied") == true && receipt.optString("termination") == "EOS" &&
                 receipt.optString("sampling_execution_contract") == P3WorkerClient.ANDROID_EXECUTION_CONTRACT &&
-                receipt.opt("production_qualified") == production) { "Unverified diagnostic synthesis result" }
+                receipt.opt("production_qualified") == production) { "Unverified Worker synthesis result" }
             val samples = requireNotNull(output.result.audio) { "Missing synthesized audio" }
             val wav = pcm16Wav(samples, output.result.sampleRate)
             val payload = current.payload

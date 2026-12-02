@@ -31,7 +31,7 @@
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started dedicated local speech synthesis compute worker; maintains coordinator connectivity and executes assigned synthesis tasks with persistent visible status and manual stop. Current diagnostic mode checks coordinator health." />
+                android:value="User-enabled dedicated local speech synthesis compute worker; maintains coordinator connectivity, executes assigned speech synthesis tasks, returns WAV results and displays persistent notification status." />
         </service>
         <activity
             android:name="com.qwen.tts.android.MainActivity"

@@ -6,11 +6,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Owns the isolated diagnostic loop and JNI runtime independently of Activity.
- * A single process-wide reservation prevents overlapping service instances.
- * Production registration must remain disabled until Manager qualification.
- */
+/** Owns the persistent Android Worker loop and JNI runtime independently of Activity. */
 internal class P3ResidentSession(
     context: Context,
     private val client: P3WorkerClient,
@@ -20,13 +16,13 @@ internal class P3ResidentSession(
     private val tokenizerName: String,
     private val onEvent: (String) -> Unit,
     private val onFinished: () -> Unit,
-    private val acceptDiagnosticReceipt: (org.json.JSONObject) -> Boolean,
+    private val acceptReceipt: (org.json.JSONObject) -> Boolean,
 ) {
     private val app = context.applicationContext
     private val executor = Executors.newSingleThreadExecutor()
     private val started = AtomicBoolean(false)
     private val stop = AtomicBoolean(false)
-    @Volatile private var loop: P3DiagnosticLoop? = null
+    @Volatile private var loop: P3WorkerLoop? = null
 
     fun start() {
         check(started.compareAndSet(false, true)) { "Session already started" }
@@ -44,10 +40,10 @@ internal class P3ResidentSession(
                     val cache = P3ReferenceCache(File(app.filesDir, "p3-reference-cache"))
                     val runner = P3TaskRunner(client, cache, P3TaskSlot(profile), owned,
                         P3TaskWakeLock(app, 30 * 60 * 1000L), onPhase = onEvent, production = profile.production)
-                    val diagnostic = P3DiagnosticLoop(client, profile, runner, onEvent, acceptDiagnosticReceipt)
-                    loop = diagnostic
-                    if (stop.get()) diagnostic.requestStop()
-                    diagnostic.run()
+                    val workerLoop = P3WorkerLoop(client, profile, runner, onEvent, acceptReceipt)
+                    loop = workerLoop
+                    if (stop.get()) workerLoop.requestStop()
+                    workerLoop.run()
                 } catch (e: Exception) {
                     onEvent("session_failed:" + e.javaClass.simpleName)
                 } finally {

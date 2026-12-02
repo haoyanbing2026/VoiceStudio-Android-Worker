@@ -6,16 +6,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.CountDownLatch
 
 /**
- * Explicit, isolated integration harness. The owner must use a dedicated test
- * coordinator and an exclusively owned runtime. Not wired to the UI/service.
- * Registration and claims are intentionally absent from the health service.
+ * Persistent Android Worker loop shared by the production coordinator and the
+ * previously validated isolated harness. Registration, heartbeat, claim,
+ * synthesis and idempotent result return use one execution path.
  */
-internal class P3DiagnosticLoop(
+internal class P3WorkerLoop(
     private val client: P3WorkerClient,
     private val profile: P3NodeProfile,
     private val runner: P3TaskRunner,
     private val onEvent: (String) -> Unit,
-    private val acceptDiagnosticReceipt: (org.json.JSONObject) -> Boolean,
+    private val acceptReceipt: (org.json.JSONObject) -> Boolean,
 ) {
     private val running = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
@@ -98,12 +98,12 @@ internal class P3DiagnosticLoop(
                 }
                 var uploadStarted = false
                 try {
-                    runner.executeAndReturnDiagnostic(task) { current, result ->
+                    runner.executeAndReturn(task) { current, result ->
                         uploadStarted = true
                         val response = client.uploadResult(current, result.wav, result.identity)
-                        check(acceptDiagnosticReceipt(response)) { "Diagnostic receipt not accepted" }
+                        check(acceptReceipt(response)) { "Worker receipt not accepted" }
                     }
-                    event("diagnostic_result_acknowledged")
+                    event("worker_result_acknowledged")
                 } catch (e: Exception) {
                     event("attempt_failed:" + e.javaClass.simpleName)
                     if (uploadStarted) {
@@ -115,11 +115,11 @@ internal class P3DiagnosticLoop(
                             // Only expose known fixed validation messages; never arbitrary server text or credentials.
                             when (e.message) {
                                 "Sampling parameter hash mismatch", "Task lease expired",
-                                "Task model identity mismatch", "Non-diagnostic Android task rejected",
+                                "Task model identity mismatch", "Android task mode mismatch",
                                 "Invalid reference identity", "Unsupported task language",
                                 "Unsupported subtalker policy", "Reference SHA-256 mismatch",
                                 "Empty task text", "Missing attempt seed", "Invalid deterministic seed" -> e.message!!
-                                else -> "Diagnostic execution failed at " + (e.stackTrace.firstOrNull()?.let {
+                                else -> "Worker execution failed at " + (e.stackTrace.firstOrNull()?.let {
                                     it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber
                                 } ?: "unknown")
                             })
