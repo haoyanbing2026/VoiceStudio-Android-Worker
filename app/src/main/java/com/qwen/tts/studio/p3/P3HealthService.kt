@@ -19,10 +19,13 @@ import android.os.Looper
  */
 class P3HealthService : Service() {
     private var lifecycle: P3WorkerLifecycle? = null
+    private var nodeId = ""
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
             val snapshot = lifecycle?.snapshot() ?: return
+            P3WorkerStatus.update(P3WorkerStatus.Snapshot(snapshot.phase, nodeId,
+                snapshot.consecutiveFailures, snapshot.lastSuccessEpochMs))
             getSystemService(NotificationManager::class.java)
                 .notify(NOTIFICATION_ID, notification(snapshot.phase.name))
             handler.postDelayed(this, 5_000L)
@@ -56,6 +59,8 @@ class P3HealthService : Service() {
         )
         startForeground(NOTIFICATION_ID, notification("CONNECTING"),
             if (android.os.Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        nodeId = client.nodeId
+        P3WorkerStatus.update(P3WorkerStatus.Snapshot(P3WorkerLifecycle.Phase.CONNECTING, nodeId))
         lifecycle = P3WorkerLifecycle(client).also { it.start() }
         handler.post(refresh)
         return START_NOT_STICKY
@@ -102,6 +107,8 @@ class P3HealthService : Service() {
         handler.removeCallbacks(refresh)
         lifecycle?.close()
         lifecycle = null
+        nodeId = ""
+        P3WorkerStatus.clear()
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 

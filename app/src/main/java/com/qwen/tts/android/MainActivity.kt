@@ -3682,12 +3682,28 @@ private fun P3DiagnosticPanel() {
         message = if (granted) "Notification permission granted; start Worker."
             else "Status bar icon requires notification permission. Enable it in Android settings."
     }
+    val live by com.qwen.tts.studio.p3.P3WorkerStatus.state.collectAsState()
+    val running = live.phase != com.qwen.tts.studio.p3.P3WorkerLifecycle.Phase.STOPPED &&
+        live.phase != com.qwen.tts.studio.p3.P3WorkerLifecycle.Phase.CLOSED
+    val liveLabel = when (live.phase.name) {
+        "CONNECTING" -> "正在连接"
+        "REACHABLE" -> "总控可达（诊断模式）"
+        "REGISTERED" -> "已注册（诊断模式）"
+        "RETRYING" -> "断线重连"
+        else -> "已停止"
+    }
     val service = com.qwen.tts.studio.p3.P3HealthService::class.java
     val actions = com.qwen.tts.studio.p3.P3HealthService.Companion
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("P3 Worker — health diagnostic", style = MaterialTheme.typography.titleMedium)
-            Text("Health only. No production registration or task claims. Use a trusted private network for HTTP.")
+            Text(liveLabel, style = MaterialTheme.typography.titleLarge)
+            if (live.nodeId.isNotBlank()) Text("终端：${live.nodeId}")
+            if (live.consecutiveFailures > 0) Text("连续连接失败：${live.consecutiveFailures}")
+            live.lastSuccessEpochMs?.let { time ->
+                Text("最近连接成功：" + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(time)))
+            }
+            Text("当前仅检测总控连接，不领取生产任务。HTTP仅用于可信局域网。")
             OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Coordinator URL") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = node, onValueChange = { node = it }, label = { Text("Node ID") },
@@ -3717,12 +3733,12 @@ private fun P3DiagnosticPanel() {
                 } catch (e: Exception) {
                     message = "Start failed: " + e.javaClass.simpleName
                 }
-            }, enabled = url.isNotBlank() && node.isNotBlank() && token.isNotBlank(),
+            }, enabled = !running && url.isNotBlank() && node.isNotBlank() && token.isNotBlank(),
                 modifier = Modifier.fillMaxWidth()) { Text("Start health diagnostic") }
             OutlinedButton(onClick = {
                 context.stopService(android.content.Intent(context, service))
                 message = "Stop requested."
-            }, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker diagnostic") }
+            }, enabled = running, modifier = Modifier.fillMaxWidth()) { Text("Stop Worker diagnostic") }
             if (message.isNotBlank()) Text(message)
         }
     }
