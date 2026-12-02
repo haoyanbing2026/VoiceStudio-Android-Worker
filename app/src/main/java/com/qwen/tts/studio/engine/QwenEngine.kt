@@ -84,6 +84,9 @@ class QwenEngine : AutoCloseable {
     }
     private external fun nativeGetIclTermination(): Int
     fun getEosTrace(): String = nativeGetEosTrace()
+    /** Same-thread generator evidence; empty if no successful EOS generation. */
+    fun getP3SamplingEvidence(): String = nativeGetP3SamplingEvidence()
+    private external fun nativeGetP3SamplingEvidence(): String
     private external fun nativeRecoverCodec(checkpoint: String, tokenizer: String): FloatArray?
     fun recoverCodec(checkpoint: String, tokenizer: String): FloatArray? =
         nativeRecoverCodec(checkpoint, tokenizer)

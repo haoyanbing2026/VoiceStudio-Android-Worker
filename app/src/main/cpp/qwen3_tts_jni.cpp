@@ -30,7 +30,10 @@ extern "C" JNIEXPORT jdoubleArray JNICALL Java_com_qwen_tts_studio_engine_QwenEn
 }
 #include "qwen3_tts_c.h"
 #include <string>
-namespace qwen3_tts { extern thread_local std::string a294_eos_trace; }
+namespace qwen3_tts { extern thread_local std::string a294_eos_trace; extern thread_local std::string p3_sampling_evidence; }
+extern "C" JNIEXPORT jstring JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetP3SamplingEvidence(JNIEnv* env, jobject) {
+    return env->NewStringUTF(qwen3_tts::p3_sampling_evidence.c_str());
+}
 extern "C" JNIEXPORT jstring JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeGetEosTrace(JNIEnv* env, jobject) {
     return env->NewStringUTF(qwen3_tts::a294_eos_trace.c_str());
 }
@@ -555,6 +558,7 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
     fill_params_from_java(env, params, &c_params, &j_instruction, &c_instruction, &j_speaker, &c_speaker);
 
     qwen3_tts::a2_termination = 0;
+    qwen3_tts::p3_sampling_evidence.clear();
     qwen3_tts_result_t c_result{};
     std::string native_error;
     try {

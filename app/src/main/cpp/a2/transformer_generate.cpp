@@ -28,6 +28,7 @@ struct A219PerfScope {
     ~A219PerfScope() { a219_predictor_perf_flush(); }
 };
 thread_local int a2_termination = 0;
+thread_local std::string p3_sampling_evidence;
 thread_local std::string a294_eos_trace;
 thread_local double a26_stage_ms[4] = {};
 using a26_clock = std::chrono::steady_clock;
@@ -57,6 +58,7 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
                               const tts_code_frame_callback_t * frame_callback) {
     A219PerfScope a219_perf_scope;
     a2_termination = 1;
+    p3_sampling_evidence.clear();
     a294_eos_trace.clear();
     for (auto & value : a26_stage_ms) value = 0;
 #ifdef QWEN3_TTS_TIMING
@@ -574,6 +576,16 @@ bool TTSTransformer::generate(const int32_t * text_tokens, int32_t n_tokens,
         return false;
     }
     a2_termination = 3;
+    // Read-only evidence at the successful generator boundary; do not alter RNG or sampling.
+    char p3_receipt[512];
+    std::snprintf(p3_receipt, sizeof(p3_receipt),
+        "{\"temperature\":%.9g,\"top_k\":%d,\"top_p\":%.9g,\"repetition_penalty\":%.9g,"
+        "\"seed_requested\":\"%lld\",\"seed_resolved\":\"%llu\",\"max_audio_frames\":%d,"
+        "\"language_id\":%d,\"sampling_enabled\":%s,\"predictor_uses_shared_sampling\":true}",
+        double(temperature), int(top_k), double(top_p), double(repetition_penalty),
+        static_cast<long long>(seed), static_cast<unsigned long long>(sampling.seed),
+        int(max_len), int(language_id), temperature > 0.0f ? "true" : "false");
+    p3_sampling_evidence = p3_receipt;
     fprintf(stderr, "[A2] termination=EOS language_id=%d frames=%zu\n", language_id, output.size() / cfg.n_codebooks);
     return true;
 }
