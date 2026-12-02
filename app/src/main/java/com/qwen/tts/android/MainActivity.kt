@@ -3806,13 +3806,13 @@ private fun P3WorkerPanel() {
                 )
             }
             if (live.detail in listOf("REFERENCE", "SYNTHESIZING", "UPLOADING", "STOPPING")) {
-                Text("当前任务耗时：\${live.elapsedSeconds} 秒")
-                if (live.frames > 0) Text("已生成帧数：\${live.frames}")
+                Text("当前任务耗时：${live.elapsedSeconds} 秒")
+                if (live.frames > 0) Text("已生成帧数：${live.frames}")
             }
-            Text("本次运行：成功 \${live.completed} · 失败 \${live.failed}",
+            Text("本次运行：成功 ${live.completed} · 失败 ${live.failed}",
                 style = MaterialTheme.typography.bodySmall)
             if (live.lastError.isNotBlank()) {
-                Text("最近状态：\${live.lastError}", style = MaterialTheme.typography.bodySmall)
+                Text("最近状态：${live.lastError}", style = MaterialTheme.typography.bodySmall)
             }
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
         }
@@ -3829,7 +3829,7 @@ private fun P3WorkerPanel() {
                         label = { Text("总控地址") }, singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text("终端：\${com.qwen.tts.studio.p3.P3WorkerSettings.DEFAULT_NODE_ID}",
+                    Text("终端：${com.qwen.tts.studio.p3.P3WorkerSettings.DEFAULT_NODE_ID}",
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = tokenInput, onValueChange = { tokenInput = it },

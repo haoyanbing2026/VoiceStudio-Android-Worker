@@ -182,7 +182,13 @@ class P3HealthService : Service() {
         resident = session
         publishResident("CONNECTING")
         handler.post(tick)
-        session.start()
+        try {
+            session.start()
+        } catch (e: Exception) {
+            resident = null
+            handler.removeCallbacks(tick)
+            throw e
+        }
     }
 
     private fun ensureForeground() {
