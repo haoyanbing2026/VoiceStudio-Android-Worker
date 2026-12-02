@@ -136,7 +136,8 @@ def main() -> int:
     if not target.is_file():
         raise SystemExit(f"Target not found: {target}")
     original_bytes = target.read_bytes()
-    original_hash = sha256(original_bytes)
+    normalized_bytes = original_bytes.replace(b"\\r\\n", b"\\n")
+    original_hash = sha256(normalized_bytes)
     if original_hash == EXPECTED_PATCHED_SHA256:
         print("Already patched; no change required.")
         return 0
