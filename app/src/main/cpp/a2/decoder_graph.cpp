@@ -258,14 +258,32 @@ struct ggml_cgraph * decoder_internal::ops::build_graph_impl(AudioTokenizerDecod
         auto * x = ggml_reshape_2d(ctx0, col, col->ne[0], col->ne[1] * col->ne[2]);
         auto * w = ggml_reshape_2d(ctx0, weight, weight->ne[0] * weight->ne[1], weight->ne[2]);
         ggml_tensor * joined = nullptr;
-        const int64_t chunk = (w->ne[1] + 3) / 4;
+        std::vector<ggml_tensor *> parts;
+        // A2.30.6: DEC0 reduction is 7168 wide; bound work per GPU
+        // submission as the latent time axis grows. Preserve the original
+        // operand order and full reduction dimension.
+        const int64_t chunk = n_frames > 384 ? 32 : (w->ne[1] + 3) / 4;
         for (int64_t start = 0; start < w->ne[1]; start += chunk) {
             const int64_t len = std::min(chunk, w->ne[1] - start);
             auto * part = ggml_view_2d(ctx0, w, w->ne[0], len, w->nb[1], start * w->nb[1]);
             auto * mm = ggml_mul_mat(ctx0, x, part);
             ggml_format_name(mm, "a2812_dec0_mm_%d", (int)(start / chunk));
-            joined = joined ? ggml_concat(ctx0, joined, mm, 1) : mm;
+            parts.push_back(mm);
         }
+        while (parts.size() > 1) {
+            std::vector<ggml_tensor *> next;
+            next.reserve((parts.size()+1)/2);
+            for (size_t j=0; j<parts.size(); j+=2)
+                next.push_back(j+1<parts.size() ? ggml_concat(ctx0, parts[j], parts[j+1], 1) : parts[j]);
+            parts.swap(next);
+        }
+        joined = parts.front();
+        if (const char * trace = std::getenv("VOICESTUDIO_DECODER_TRACE"))
+            if (FILE * f = std::fopen(trace,"a")) {
+                std::fprintf(f,"A2306_DEC0_CHANNEL_TILE frames=%d columns=%lld chunk=%lld reduction=%lld\n",
+                    n_frames,(long long)x->ne[1],(long long)chunk,(long long)w->ne[0]);
+                std::fclose(f);
+            }
         auto * dec0 = ggml_reshape_3d(ctx0, joined, col->ne[1], weight->ne[2], col->ne[2]);
         if (model.dec0_conv_b)
             dec0 = ggml_add(ctx0, dec0,
