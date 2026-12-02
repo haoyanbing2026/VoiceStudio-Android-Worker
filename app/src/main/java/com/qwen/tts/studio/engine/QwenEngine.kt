@@ -19,6 +19,7 @@ class QwenEngine : AutoCloseable {
         val topK: Int = 50,
         val repetitionPenalty: Float = 1.05f,
         val seed: Long = -1L,
+        val doSample: Boolean = true,
     )
 
     class NativeResult(
