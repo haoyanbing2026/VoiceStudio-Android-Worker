@@ -27,7 +27,8 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
         require(task.backend == profile.backend && task.modelId == profile.modelId &&
             task.modelFingerprint == profile.modelFingerprint) { "Task model identity mismatch" }
         require((task.taskId to task.attemptId) !in finishedAttempts) { "Repeated completed attempt" }
-        val payload = org.json.JSONObject(task.payload.toString())
+        // Android JSONObject.toString() can collapse 1.0 into 1, breaking Python canonical hashes.
+        val payload = copyObject(task.payload)
         if (profile.backend == "android_gguf") {
             val cfg = payload.getJSONObject("generation_config")
             require(cfg.opt("android_diagnostic") == true) { "Non-diagnostic Android task rejected" }
@@ -45,6 +46,23 @@ class P3TaskSlot(private val profile: P3NodeProfile) {
             SystemClock.elapsedRealtime() + budget)
         active = ticket
         return ticket
+    }
+
+    private fun copyObject(source: org.json.JSONObject): org.json.JSONObject =
+        org.json.JSONObject().also { target ->
+            val keys = source.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                target.put(key, copyValue(source.get(key)))
+            }
+        }
+
+    private fun copyValue(value: Any): Any = when (value) {
+        is org.json.JSONObject -> copyObject(value)
+        is org.json.JSONArray -> org.json.JSONArray().also { array ->
+            for (i in 0 until value.length()) array.put(copyValue(value.get(i)))
+        }
+        else -> value
     }
 
     @Synchronized

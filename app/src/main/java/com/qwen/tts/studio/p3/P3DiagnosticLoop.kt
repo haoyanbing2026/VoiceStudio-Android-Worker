@@ -111,7 +111,18 @@ internal class P3DiagnosticLoop(
                         break
                     }
                     try {
-                        client.reportFailure(task, e.javaClass.simpleName, "Diagnostic execution failed")
+                        client.reportFailure(task, e.javaClass.simpleName,
+                            // Only expose known fixed validation messages; never arbitrary server text or credentials.
+                            when (e.message) {
+                                "Sampling parameter hash mismatch", "Task lease expired",
+                                "Task model identity mismatch", "Non-diagnostic Android task rejected",
+                                "Invalid reference identity", "Unsupported task language",
+                                "Unsupported subtalker policy", "Reference SHA-256 mismatch",
+                                "Empty task text", "Missing attempt seed", "Invalid deterministic seed" -> e.message!!
+                                else -> "Diagnostic execution failed at " + (e.stackTrace.firstOrNull()?.let {
+                                    it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber
+                                } ?: "unknown")
+                            })
                     } catch (report: Exception) {
                         event("failure_report_failed:" + report.javaClass.simpleName)
                         break

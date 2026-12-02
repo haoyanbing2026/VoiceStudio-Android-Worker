@@ -105,7 +105,9 @@ class P3SamplingProfile private constructor(
                 require(number(p, "repetition_penalty") == if (id == "D1") 1.05 else 1.0)
             }
             val parameters = keys.joinToString(",", "{", "}") { key ->
-                JSONObject.quote(key) + ":" + pythonScalar(p.get(key))
+                JSONObject.quote(key) + ":" + pythonScalar(
+                    if (id != "CUSTOM" && key in setOf("temperature", "top_p", "repetition_penalty"))
+                        p.getDouble(key) else p.get(key))
             }
             val canonical = "{\"parameters\":" + parameters + ",\"profile_id\":\"" + id +
                 "\",\"schema\":\"voicestudio-qwen3-sampling-v1\",\"subtalker_policy\":\"backend_default_unmodified\"}"
