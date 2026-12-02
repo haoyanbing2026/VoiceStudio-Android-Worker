@@ -34,9 +34,23 @@ class P3TaskRunner(
     data class DiagnosticResult(val wav: ByteArray, val identity: JSONObject)
 
     /** Run a supplied isolated claim without registering, polling or uploading. */
-    fun executeDiagnostic(task: P3ClaimedTask): DiagnosticResult {
+    fun executeDiagnostic(task: P3ClaimedTask): DiagnosticResult =
+        execute(task, null)
+
+    /**
+     * Explicit isolated coordinator only. The caller supplies the already
+     * verified test endpoint and owns the heartbeat and claim schedule.
+     * Never use this path against the live production Manager.
+     */
+    internal fun executeAndReturnDiagnostic(task: P3ClaimedTask,
+        upload: (P3ClaimedTask, DiagnosticResult) -> Unit): DiagnosticResult =
+        execute(task, upload)
+
+    private fun execute(task: P3ClaimedTask,
+        upload: ((P3ClaimedTask, DiagnosticResult) -> Unit)?): DiagnosticResult {
         check(Looper.myLooper() != Looper.getMainLooper()) { "Synthesis must run off main thread" }
         val ticket = slot.reserve(task)
+        var acknowledged = false
         try {
             val current = ticket.task
             val profile = P3SamplingProfile.fromTask(current)
@@ -54,10 +68,15 @@ class P3TaskRunner(
                 .put("attempt_no", current.attemptNo)
                 .put("reference_audio_sha256", ticket.audioSha256)
                 .put("reference_text_sha256", ticket.textSha256)
-            return DiagnosticResult(wav, receipt)
+            val result = DiagnosticResult(wav, receipt)
+            if (upload != null) {
+                slot.requireCurrent(ticket)
+                upload(current, result)
+                acknowledged = true
+            }
+            return result
         } finally {
-            // No acknowledgement: a diagnostic must never mark a production task completed.
-            slot.release(ticket, acknowledged = false)
+            slot.release(ticket, acknowledged = acknowledged)
         }
     }
 
