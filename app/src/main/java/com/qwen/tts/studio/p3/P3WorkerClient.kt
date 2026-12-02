@@ -185,6 +185,9 @@ class P3WorkerClient(
             ?: throw IllegalStateException("P3 claim response task is not an object")
     }
 
+    fun claimTask(): P3ClaimedTask? =
+        claim()?.let { P3TaskParser.parse(it, nodeId, profile) }
+
     /**
      * Downloads a reference asset to a temporary file, verifies both the
      * server's X-Content-SHA256 header and the bytes, then atomically publishes it.
