@@ -88,6 +88,27 @@ object P3SamplingContract {
             .joinToString("") { "%02x".format(it) }
     }
 
+    /** Executes the archived P3 D1/D4/CUSTOM golden vectors on the device. */
+    fun verifyGoldenVectors(): Boolean {
+        check(sha256("D1", D1) ==
+            "4fce2499c98051616cf369ba4c71d8d18ad1175aa1c44bc7681aab43648c4562") {
+            "P3 D1 sampling golden vector mismatch"
+        }
+        check(sha256("D4", D4) ==
+            "5b2258170b742375286b3a6bba0bf73b89ffede2538c109fe6b2763054713860") {
+            "P3 D4 sampling golden vector mismatch"
+        }
+        check(sha256("CUSTOM", P3SamplingParameters(true, 1.15, 60, 0.95, 1.0, 4096)) ==
+            "1d2b105e63e2962a2d7047b463cfd3f1f1e63f9f25b7b65c6e3fc2480282eb6c") {
+            "P3 CUSTOM sampling golden vector mismatch"
+        }
+        check(sha256("CUSTOM", P3SamplingParameters(false, 1.0, 0, 1.0, 1.0, 2048)) ==
+            "141a560d05a7bedc52e039a1626a6714567de46a0de47c442afced6684056760") {
+            "P3 CUSTOM greedy golden vector mismatch"
+        }
+        return true
+    }
+
     private fun pythonFloat(value: Double): String {
         require(value.isFinite())
         val absolute = kotlin.math.abs(value)
