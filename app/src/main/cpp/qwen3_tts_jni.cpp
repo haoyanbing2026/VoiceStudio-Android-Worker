@@ -101,7 +101,7 @@ static jfieldID g_lang_id_field = nullptr;
 static jfieldID g_instruction_field = nullptr;
 static jfieldID g_speaker_field = nullptr;
 static jfieldID g_max_audio_tokens_field = nullptr;
-static jfieldID g_temperature_field, g_top_p_field, g_top_k_field, g_repeat_field, g_seed_field;
+static jfieldID g_temperature_field, g_top_p_field, g_top_k_field, g_repeat_field, g_seed_field, g_do_sample_field;
 static void fill_sampling(JNIEnv* env, jobject params, qwen3_tts_params_t* p) {
     if (!params) return;
     p->temperature = env->GetFloatField(params, g_temperature_field);
@@ -109,6 +109,7 @@ static void fill_sampling(JNIEnv* env, jobject params, qwen3_tts_params_t* p) {
     p->top_k = env->GetIntField(params, g_top_k_field);
     p->repetition_penalty = env->GetFloatField(params, g_repeat_field);
     p->seed = env->GetLongField(params, g_seed_field);
+    p->do_sample = env->GetBooleanField(params, g_do_sample_field) ? 1 : 0;
 }
 
 struct ProgressCallbackState {
@@ -273,7 +274,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
     g_top_k_field = env->GetFieldID(g_params_class, "topK", "I");
     g_repeat_field = env->GetFieldID(g_params_class, "repetitionPenalty", "F");
     g_seed_field = env->GetFieldID(g_params_class, "seed", "J");
-    if (!g_temperature_field || !g_top_p_field || !g_top_k_field || !g_repeat_field || !g_seed_field) return JNI_ERR;
+    g_do_sample_field = env->GetFieldID(g_params_class, "doSample", "Z");
+    if (!g_temperature_field || !g_top_p_field || !g_top_k_field || !g_repeat_field || !g_seed_field || !g_do_sample_field) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
 
@@ -478,7 +480,7 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
         }
     }
 
-    qwen3_tts_params_t c_params = {4096, 0.9f, 1.0f, 50, 4, 0, 1, 1.05f, -1, nullptr, nullptr, 2.0f, -1};
+    qwen3_tts_params_t c_params = {4096, 0.9f, 1.0f, 50, 4, 0, 1, 1.05f, -1, nullptr, nullptr, 2.0f, -1, 1};
     fill_sampling(env, params, &c_params);
     
     jstring j_instruction = nullptr;
@@ -545,7 +547,7 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
         return nullptr;
     }
 
-    qwen3_tts_params_t c_params = {4096, 0.9f, 1.0f, 50, 4, 0, 1, 1.05f, -1, nullptr, nullptr, 2.0f, -1};
+    qwen3_tts_params_t c_params = {4096, 0.9f, 1.0f, 50, 4, 0, 1, 1.05f, -1, nullptr, nullptr, 2.0f, -1, 1};
     fill_sampling(env, params, &c_params);
 
     jstring j_instruction = nullptr;
@@ -633,7 +635,7 @@ JNIEXPORT jobject JNICALL Java_com_qwen_tts_studio_engine_QwenEngine_nativeSynth
         return nullptr;
     }
 
-    qwen3_tts_params_t c_params = {4096, 0.9f, 1.0f, 50, 4, 0, 1, 1.05f, -1, nullptr, nullptr, 2.0f, -1};
+    qwen3_tts_params_t c_params = {4096, 0.9f, 1.0f, 50, 4, 0, 1, 1.05f, -1, nullptr, nullptr, 2.0f, -1, 1};
     fill_sampling(env, params, &c_params);
 
     jstring j_instruction = nullptr;
