@@ -147,7 +147,9 @@ internal object P3ReferenceWavNormalizer {
                         if (format == WAVE_FORMAT_EXTENSIBLE) {
                             require(chunkSize >= 40L) { "Invalid extensible WAV fmt chunk" }
                             val extensionSize = readU16(input)
-                            require(extensionSize >= 22) { "Invalid extensible WAV format extension" }
+                            require(extensionSize >= 22 && extensionSize.toLong() <= chunkSize - 18L) {
+                                "Invalid extensible WAV format extension"
+                            }
                             input.seek(chunkStart + 24L)
                             val subFormat = ByteArray(16)
                             input.readFully(subFormat)
