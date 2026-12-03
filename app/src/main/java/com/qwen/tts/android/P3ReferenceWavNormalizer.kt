@@ -139,6 +139,22 @@ internal object P3ReferenceWavNormalizer {
                         readU32(input) // byte rate
                         blockAlign = readU16(input)
                         bitsPerSample = readU16(input)
+
+                        // WAVE_FORMAT_EXTENSIBLE stores the effective subtype GUID
+                        // after cbSize and the valid-bits/channel-mask fields.
+                        // Recognize only the canonical PCM subtype; other extensible
+                        // codecs remain untouched for the native loader to handle.
+                        if (format == WAVE_FORMAT_EXTENSIBLE) {
+                            require(chunkSize >= 40L) { "Invalid extensible WAV fmt chunk" }
+                            val extensionSize = readU16(input)
+                            require(extensionSize >= 22) { "Invalid extensible WAV format extension" }
+                            input.seek(chunkStart + 24L)
+                            val subFormat = ByteArray(16)
+                            input.readFully(subFormat)
+                            if (subFormat.contentEquals(PCM_SUBFORMAT_GUID)) {
+                                format = PCM_FORMAT
+                            }
+                        }
                     }
                     "data" -> {
                         dataOffset = chunkStart
@@ -200,6 +216,11 @@ internal object P3ReferenceWavNormalizer {
     }
 
     private const val PCM_FORMAT = 1
+    private const val WAVE_FORMAT_EXTENSIBLE = 0xfffe
+    private val PCM_SUBFORMAT_GUID = byteArrayOf(
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+        0x80.toByte(), 0x00, 0x00, 0xaa.toByte(), 0x00, 0x38, 0x9b.toByte(), 0x71
+    )
     private const val MIN_SAMPLE_RATE = 8000L
     private const val MAX_SAMPLE_RATE = 192000L
     private const val MAX_REFERENCE_BYTES = 64L * 1024L * 1024L
