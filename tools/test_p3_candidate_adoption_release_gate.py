@@ -98,10 +98,31 @@ class CandidateAdoptionGateTests(unittest.TestCase):
         required = ["android_production", "original_task_text", "language", "seed",
                     "sampling_parameters", "wav_sha256", "worker_receipt"]
         self.entrypoints = {
-            name: {"reviewed": True, "shared_validator_sha256": validator_hash,
-                   "required_inputs": list(required)}
-            for name in ("manager_receive", "one_click_generation_import",
-                         "regenerate_candidate_registration", "manual_review_adoption")
+            "manager_receive": {
+                "reviewed": True, "shared_validator_sha256": validator_hash,
+                "required_inputs": list(required), "android_production_source": "manager_policy",
+                "records_production_mode": True, "binds_original_task_text": True,
+                "retains_worker_receipt": True,
+            },
+            "one_click_generation_import": {
+                "reviewed": True, "shared_validator_sha256": validator_hash,
+                "required_inputs": list(required), "android_production_source": "manager_confirmed",
+                "forwards_manager_production_mode": True, "forwards_original_task_text": True,
+                "forwards_worker_receipt": True,
+            },
+            "regenerate_candidate_registration": {
+                "reviewed": True, "shared_validator_sha256": validator_hash,
+                "required_inputs": list(required), "android_production_source": "manager_confirmed",
+                "forwards_manager_production_mode": True, "forwards_original_task_text": True,
+                "forwards_worker_receipt": True, "isolates_segment_failures": True,
+                "retains_native_android_receipt": True,
+            },
+            "manual_review_adoption": {
+                "reviewed": True, "shared_validator_sha256": validator_hash,
+                "required_inputs": list(required), "android_production_source": "candidate_receipt",
+                "supports_android_gguf": True, "revalidates_sampling_receipt": True,
+                "requires_human_approval": True, "retains_native_android_receipt": True,
+            },
         }
         cases = [
             {"name": "android_production_disabled_rejected", "status": "passed",
@@ -175,6 +196,22 @@ class CandidateAdoptionGateTests(unittest.TestCase):
 
     def test_validator_hash_must_match_across_entrypoints(self):
         self.evidence["entrypoints"]["manual_review_adoption"]["shared_validator_sha256"] = digest_text("different")
+        self.assert_rejected()
+
+    def test_manager_entrypoint_must_record_production_mode_and_text(self):
+        self.evidence["entrypoints"]["manager_receive"]["records_production_mode"] = False
+        self.assert_rejected()
+
+    def test_one_click_import_must_forward_manager_mode_and_original_text(self):
+        self.evidence["entrypoints"]["one_click_generation_import"]["forwards_original_task_text"] = False
+        self.assert_rejected()
+
+    def test_candidate_registration_must_isolate_segment_failures(self):
+        self.evidence["entrypoints"]["regenerate_candidate_registration"]["isolates_segment_failures"] = False
+        self.assert_rejected()
+
+    def test_formal_adoption_must_support_android_gguf_and_require_review(self):
+        self.evidence["entrypoints"]["manual_review_adoption"]["supports_android_gguf"] = False
         self.assert_rejected()
 
     def test_android_native_receipt_must_be_preserved_and_hashed(self):
