@@ -14,6 +14,7 @@ class P3TaskRunner(
     private val taskWakeLock: P3TaskWakeLock? = null,
     private val onPhase: (String) -> Unit = {},
     private val production: Boolean = false,
+    private val onDiagnostic: (JSONObject) -> Unit = {},
 ) {
     interface Runtime {
         fun synthesize(request: Request): Output
@@ -56,12 +57,13 @@ class P3TaskRunner(
             taskWakeLock?.acquire()
             val current = ticket.task
             val profile = P3SamplingProfile.fromTask(current)
+            phase("TASK_CLAIMED", current, ticket)
             val params = profile.paramsForTask(current)
-            phase("REFERENCE")
+            phase("REFERENCE", current, ticket)
             val reference = client.ensureReference(ticket.referenceId, ticket.audioSha256,
                 ticket.textSha256, cache) { slot.requireCurrent(ticket) }
             slot.requireCurrent(ticket)
-            phase("SYNTHESIZING")
+            phase("SYNTHESIZING", current, ticket)
             val output = runtime.synthesize(Request(current.payload.getString("text"), reference, params))
             slot.requireCurrent(ticket)
             val receipt = P3SamplingReceipt.build(current, profile, params, output.result, output.termination, output.samplingEvidence, production)
@@ -94,14 +96,14 @@ class P3TaskRunner(
             val result = DiagnosticResult(wav, receipt)
             if (upload != null) {
                 slot.requireCurrent(ticket)
-                phase("UPLOADING")
+                phase("UPLOADING", current, ticket)
                 upload(current, result)
                 acknowledged = true
             }
-            phase(if (acknowledged) "ACKNOWLEDGED" else "DIAGNOSTIC_COMPLETE")
+            phase(if (acknowledged) "COMPLETED" else "DIAGNOSTIC_COMPLETE", ticket.task, ticket)
             return result
         } catch (error: Exception) {
-            phase("FAILED")
+            phase("FAILED", ticket.task, ticket, error)
             throw error
         } finally {
             try { taskWakeLock?.close() }
@@ -109,9 +111,41 @@ class P3TaskRunner(
         }
     }
 
-    private fun phase(value: String) {
+    private fun phase(
+        value: String,
+        task: P3ClaimedTask? = null,
+        ticket: P3TaskSlot.Ticket? = null,
+        error: Exception? = null,
+    ) {
         try { onPhase(value) } catch (_: Exception) { }
+        if (task == null || ticket == null) return
+        val record = JSONObject()
+            .put("timestamp_epoch_ms", System.currentTimeMillis())
+            .put("event", value)
+            .put("task_id", task.taskId)
+            .put("attempt_id", task.attemptId)
+            .put("attempt_no", task.attemptNo)
+            .put("reference_id", ticket.referenceId)
+            .put("reference_audio_sha256", ticket.audioSha256)
+            .put("reference_text_sha256", ticket.textSha256)
+            .put("backend", task.backend)
+            .put("model_id", task.modelId)
+            .put("model_fingerprint", task.modelFingerprint)
+        if (error != null) {
+            record.put("error_type", error.javaClass.simpleName)
+                .put("error_message", sanitizeDiagnosticMessage(error.message.orEmpty()))
+                .put("error_origin", error.stackTrace.firstOrNull()?.let {
+                    it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber
+                } ?: "unknown")
+        }
+        try { onDiagnostic(record) } catch (_: Exception) { }
     }
+
+    private fun sanitizeDiagnosticMessage(value: String): String = value
+        .replace(Regex("(?i)bearer\\s+[^\\s,;]+"), "Bearer [REDACTED]")
+        .replace(Regex("(?i)(token|authorization|password|secret)(\\s*[=:]\\s*)[^\\s,;]+"), "$1$2[REDACTED]")
+        .replace(Regex("https?://[^\\s]+"), "[URL REDACTED]")
+        .take(1200)
 
     companion object {
         internal fun pcm16Wav(samples: FloatArray, sampleRate: Int): ByteArray {
