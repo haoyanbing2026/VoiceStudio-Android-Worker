@@ -2600,6 +2600,27 @@ internal fun stagedDecoderPolicy() = mapOf(
 
 @Composable
 private fun WorkerOnlyApp() {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var diagnosticsMessage by remember { mutableStateOf("") }
+    val diagnosticsExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                diagnosticsMessage = "正在整理诊断记录…"
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        com.qwen.tts.studio.p3.P3DiagnosticsExporter.export(context, uri)
+                    }
+                }
+                diagnosticsMessage = result.fold(
+                    onSuccess = { "诊断包已保存。包含 $it 项记录；未导出参考录音、声纹或连接凭据。" },
+                    onFailure = { "导出失败：" + (it.message ?: it.javaClass.simpleName) },
+                )
+            }
+        }
+    }
     Scaffold { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding)
@@ -2608,6 +2629,31 @@ private fun WorkerOnlyApp() {
         ) {
             Text("VoiceStudio Worker", style = MaterialTheme.typography.headlineSmall)
             Text("Android · P3", style = MaterialTheme.typography.bodyMedium)
+            ElevatedCard(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Diagnostics & Maintenance", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "导出最近成功与失败任务、参考语音格式和 SHA-256、Worker 状态及原生阶段日志。" +
+                            "不会包含参考录音、参考文本、声纹嵌入、模型文件或总控凭据。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                                .format(java.util.Date())
+                            diagnosticsExportLauncher.launch("VoiceStudio-Worker-Diagnostics-$stamp.zip")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("导出诊断包（ZIP）") }
+                    if (diagnosticsMessage.isNotBlank()) {
+                        Text(diagnosticsMessage, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             P3WorkerPanel()
         }
     }

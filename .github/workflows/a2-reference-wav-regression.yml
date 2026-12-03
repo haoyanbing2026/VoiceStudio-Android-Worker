@@ -3,11 +3,17 @@ name: A2 Reference WAV Regression
 on:
   push:
     branches:
-      - fix/a2.33.3-reference-pcm24
+      - feature/a2-diagnostics-export
     paths:
       - 'app/src/main/java/com/qwen/tts/android/P3ReferenceWavNormalizer.kt'
       - 'app/src/main/java/com/qwen/tts/android/P3ResidentRuntime.kt'
       - 'app/src/test/java/com/qwen/tts/android/P3ReferenceWavNormalizerTest.kt'
+      - 'app/src/test/java/com/qwen/tts/android/P3DiagnosticJournalTest.kt'
+      - 'app/src/main/java/com/qwen/tts/android/MainActivity.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3TaskRunner.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3ResidentSession.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticJournal.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticsExporter.kt'
       - 'app/build.gradle.kts'
       - 'gradle/**'
       - 'gradlew'
@@ -22,6 +28,12 @@ on:
       - 'app/src/main/java/com/qwen/tts/android/P3ReferenceWavNormalizer.kt'
       - 'app/src/main/java/com/qwen/tts/android/P3ResidentRuntime.kt'
       - 'app/src/test/java/com/qwen/tts/android/P3ReferenceWavNormalizerTest.kt'
+      - 'app/src/test/java/com/qwen/tts/android/P3DiagnosticJournalTest.kt'
+      - 'app/src/main/java/com/qwen/tts/android/MainActivity.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3TaskRunner.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3ResidentSession.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticJournal.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticsExporter.kt'
       - 'app/build.gradle.kts'
       - 'gradle/**'
       - 'gradlew'
