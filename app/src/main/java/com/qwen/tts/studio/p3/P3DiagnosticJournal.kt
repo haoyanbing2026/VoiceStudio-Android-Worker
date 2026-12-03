@@ -14,19 +14,21 @@ internal class P3DiagnosticJournal(private val root: File) {
     private val current = File(root, "tasks.jsonl")
     private val previous = File(root, "tasks.previous.jsonl")
 
-    fun append(record: JSONObject) = synchronized(lock) {
-        if (!root.isDirectory && !root.mkdirs()) return@synchronized
-        runCatching {
+    fun append(record: JSONObject) {
+        synchronized(lock) {
+            if (!root.isDirectory && !root.mkdirs()) return
             val bytes = record.toString().toByteArray(Charsets.UTF_8)
-            if (bytes.size.toLong() + 1L > MAX_CURRENT_BYTES) return@synchronized
-            if (current.length() + bytes.size + 1L > MAX_CURRENT_BYTES) {
-                previous.delete()
-                current.renameTo(previous)
-            }
-            FileOutputStream(current, true).use { output ->
-                output.write(bytes)
-                output.write('\n'.code)
-                output.fd.sync()
+            if (bytes.size.toLong() + 1L > MAX_CURRENT_BYTES) return
+            runCatching {
+                if (current.length() + bytes.size + 1L > MAX_CURRENT_BYTES) {
+                    previous.delete()
+                    current.renameTo(previous)
+                }
+                FileOutputStream(current, true).use { output ->
+                    output.write(bytes)
+                    output.write('\n'.code)
+                    output.fd.sync()
+                }
             }
         }
     }
