@@ -57,12 +57,12 @@ Share this archive only with the VoiceStudio developer supporting this installat
             }
             p3.listFiles()?.filter { it.isFile && it.extension == "stages" }
                 ?.sortedByDescending { it.lastModified() }?.take(MAX_STAGE_FILES)?.forEach { file ->
-                    total += addSanitizedFile(zip, "p3-diagnostics/\${file.name}", file, included, skipped, total)
+                    total += addSanitizedFile(zip, "p3-diagnostics/${file.name}", file, included, skipped, total)
                 }
             File(root, "decoder-tests").listFiles()
                 ?.filter { it.isFile && it.extension == "stages" }
                 ?.sortedByDescending { it.lastModified() }?.take(3)?.forEach { file ->
-                    total += addSanitizedFile(zip, "decoder-tests/\${file.name}", file, included, skipped, total)
+                    total += addSanitizedFile(zip, "decoder-tests/${file.name}", file, included, skipped, total)
                 }
             addText("export-index.json", JSONObject()
                 .put("included", included).put("skipped", skipped).put("payload_bytes", total).toString(2))
