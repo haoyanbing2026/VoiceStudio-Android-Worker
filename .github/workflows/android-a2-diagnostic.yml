@@ -126,7 +126,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Reference WAV normalization regression tests
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Prepare fixed signing key
         shell: bash
