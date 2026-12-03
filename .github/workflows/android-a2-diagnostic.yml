@@ -11,6 +11,9 @@ on:
       - 'tools/test_p3_android_sampling.py'
       - 'tools/p3_production_e2e_release_gate.py'
       - 'tools/test_p3_production_e2e_release_gate.py'
+      - 'tools/p3_candidate_adoption_release_gate.py'
+      - 'tools/test_p3_candidate_adoption_release_gate.py'
+      - 'docs/P3_ANDROID_CANDIDATE_ADOPTION_RELEASE_GATE.md'
       - 'docs/P3_ANDROID_PRODUCTION_E2E_RELEASE_GATE.md'
       - '.github/workflows/android-a2-diagnostic.yml'
   workflow_dispatch:
@@ -78,6 +81,9 @@ jobs:
 
       - name: Production E2E release-gate validator tests
         run: python3 -m unittest discover -s tools -p test_p3_production_e2e_release_gate.py -v
+
+      - name: Candidate registration and formal adoption release-gate tests
+        run: python3 -m unittest discover -s tools -p test_p3_candidate_adoption_release_gate.py -v
 
       - name: Set up Java
         uses: actions/setup-java@v4

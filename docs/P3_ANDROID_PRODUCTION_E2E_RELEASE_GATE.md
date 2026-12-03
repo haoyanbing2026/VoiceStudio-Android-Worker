@@ -123,3 +123,12 @@ Manager 的 completed 只代表 Manager 接收并接受 Worker 回执，不代�
 Android CI 运行证据校验器的离线单元测试，验证证据完整性规则和拒绝条件。该 CI 测试只证明校验器本身工作正常，**不证明 Windows 引擎已经完成真实端到端测试**。
 
 每次生产发布前，必须在 Windows 集成环境使用真实 Android Worker 回执和 WAV 运行上述命令，并归档通过的证据 JSON、原始 WAV、最终 voiceover.wav 及日志。没有这组真实证据，发布状态必须保持 **NOT QUALIFIED / BLOCKED**。
+
+
+## 9. A2.33 第二道强制门禁：候选登记与正式采用
+
+本门禁只覆盖 Manager 接收后的一键生成导入路径；它不能替代重新生成候选登记和人工审核后正式采用的独立验收。A2.33 发布必须同时通过新增的《A2.33 第五终端：重新生成候选与正式采用强制发布验收》及其自动化校验器：
+
+    python .\\tools\\p3_candidate_adoption_release_gate.py .\\p3-candidate-adoption-evidence.json
+
+第二道门禁必须用同一混合批次的真实 Android（android_gguf）与 Windows（windows_host）回执，完成重新生成、试听队列、人工审核、正式采用和最终来源记录；并验证 Android 单段失败不会阻断 Windows 合格候选。两道门禁缺一不可。
