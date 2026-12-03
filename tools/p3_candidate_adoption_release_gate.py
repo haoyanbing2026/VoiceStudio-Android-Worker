@@ -25,6 +25,31 @@ REQUIRED_INPUTS = {
     "wav_sha256",
     "worker_receipt",
 }
+ENTRYPOINT_FLAGS = {
+    "manager_receive": (
+        "records_production_mode",
+        "binds_original_task_text",
+        "retains_worker_receipt",
+    ),
+    "one_click_generation_import": (
+        "forwards_manager_production_mode",
+        "forwards_original_task_text",
+        "forwards_worker_receipt",
+    ),
+    "regenerate_candidate_registration": (
+        "forwards_manager_production_mode",
+        "forwards_original_task_text",
+        "forwards_worker_receipt",
+        "isolates_segment_failures",
+        "retains_native_android_receipt",
+    ),
+    "manual_review_adoption": (
+        "supports_android_gguf",
+        "revalidates_sampling_receipt",
+        "requires_human_approval",
+        "retains_native_android_receipt",
+    ),
+}
 CASES = {
     "android_production_disabled_rejected": "rejected",
     "android_seed_mismatch_rejected": "rejected",
@@ -104,6 +129,17 @@ def validate_evidence(evidence_path):
         supplied = item.get("required_inputs")
         need(isinstance(supplied, list) and REQUIRED_INPUTS.issubset(set(supplied)),
              "Required sampling/receipt inputs missing at entrypoint: " + name)
+        expected_source = {
+            "manager_receive": "manager_policy",
+            "one_click_generation_import": "manager_confirmed",
+            "regenerate_candidate_registration": "manager_confirmed",
+            "manual_review_adoption": "candidate_receipt",
+        }[name]
+        need(item.get("android_production_source") == expected_source,
+             "Android production-mode source is incorrect at entrypoint: " + name)
+        for flag in ENTRYPOINT_FLAGS[name]:
+            need(item.get(flag) is True,
+                 "Required entrypoint behavior is not verified: " + name + "." + flag)
     need(len(validator_hashes) == 1,
          "The four entrypoints do not identify the same reviewed shared validator")
 
