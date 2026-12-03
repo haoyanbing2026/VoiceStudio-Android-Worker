@@ -125,6 +125,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Reference WAV normalization regression tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
       - name: Prepare fixed signing key
         shell: bash
         env:
