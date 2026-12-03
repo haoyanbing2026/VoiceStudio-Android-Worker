@@ -7,12 +7,13 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.security.MessageDigest
 
 class P3ReferenceWavNormalizerTest {
     @Test
     fun convertsStereoPcm24ToMonoPcm16WithoutChangingSampleRateOrDuration() {
-        val directory = createTempDir(prefix = "p3-pcm24-test-")
+        val directory = Files.createTempDirectory("p3-pcm24-test-").toFile()
         try {
             val source = File(directory, "reference-24bit.wav")
             writePcm24Wav(
@@ -53,7 +54,7 @@ class P3ReferenceWavNormalizerTest {
 
     @Test
     fun convertsExtensiblePcm24ReferenceToMonoPcm16() {
-        val directory = createTempDir(prefix = "p3-extensible-pcm24-test-")
+        val directory = Files.createTempDirectory("p3-extensible-pcm24-test-").toFile()
         try {
             val source = File(directory, "reference-extensible-24bit.wav")
             writeExtensiblePcm24Wav(source)
@@ -78,7 +79,7 @@ class P3ReferenceWavNormalizerTest {
 
     @Test
     fun doesNotApplyPcm24ConversionSizeLimitToNativeSupportedPcm16() {
-        val directory = createTempDir(prefix = "p3-large-pcm16-test-")
+        val directory = Files.createTempDirectory("p3-large-pcm16-test-").toFile()
         try {
             val source = File(directory, "large-reference-16bit.wav")
             val dataSize = 64L * 1024L * 1024L + 2L
@@ -105,7 +106,7 @@ class P3ReferenceWavNormalizerTest {
 
     @Test
     fun leavesNativeSupportedPcm16ReferenceUnchanged() {
-        val directory = createTempDir(prefix = "p3-pcm16-test-")
+        val directory = Files.createTempDirectory("p3-pcm16-test-").toFile()
         try {
             val source = File(directory, "reference-16bit.wav")
             writePcm16Wav(source)
