@@ -18,6 +18,7 @@ internal object P3ReferenceWavNormalizer {
         val channels: Int,
         val sampleRate: Long,
         val bitsPerSample: Int,
+        val validBitsPerSample: Int,
         val blockAlign: Int,
         val dataOffset: Long,
         val dataSize: Long,
@@ -34,6 +35,9 @@ internal object P3ReferenceWavNormalizer {
             "24-bit reference WAV exceeds normalization limit: ${source.length()} bytes"
         }
 
+        require(info.validBitsPerSample == 24) {
+            "Unsupported 24-bit PCM valid-bits setting: ${info.validBitsPerSample}"
+        }
         require(info.channels in 1..8) { "Unsupported reference WAV channel count: ${info.channels}" }
         require(info.sampleRate in MIN_SAMPLE_RATE..MAX_SAMPLE_RATE) {
             "Unsupported reference WAV sample rate: ${info.sampleRate}"
@@ -119,6 +123,7 @@ internal object P3ReferenceWavNormalizer {
             var channels = 0
             var sampleRate = 0L
             var bitsPerSample = 0
+            var validBitsPerSample = 0
             var blockAlign = 0
             var dataOffset = -1L
             var dataSize = 0L
@@ -139,6 +144,7 @@ internal object P3ReferenceWavNormalizer {
                         readU32(input) // byte rate
                         blockAlign = readU16(input)
                         bitsPerSample = readU16(input)
+                        validBitsPerSample = bitsPerSample
 
                         // WAVE_FORMAT_EXTENSIBLE stores the effective subtype GUID
                         // after cbSize and the valid-bits/channel-mask fields.
@@ -150,6 +156,7 @@ internal object P3ReferenceWavNormalizer {
                             require(extensionSize >= 22 && extensionSize.toLong() <= chunkSize - 18L) {
                                 "Invalid extensible WAV format extension"
                             }
+                            validBitsPerSample = readU16(input)
                             input.seek(chunkStart + 24L)
                             val subFormat = ByteArray(16)
                             input.readFully(subFormat)
@@ -172,7 +179,10 @@ internal object P3ReferenceWavNormalizer {
             }
 
             require(format >= 0 && dataOffset >= 0L) { "Reference WAV is missing fmt or data chunk" }
-            return WavInfo(format, channels, sampleRate, bitsPerSample, blockAlign, dataOffset, dataSize)
+            return WavInfo(
+                format, channels, sampleRate, bitsPerSample, validBitsPerSample,
+                blockAlign, dataOffset, dataSize
+            )
         }
     }
 
