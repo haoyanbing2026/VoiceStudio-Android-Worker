@@ -198,18 +198,45 @@ Share this archive only with the VoiceStudio developer supporting this installat
         zip: ZipOutputStream, name: String, file: File, included: JSONArray,
         skipped: JSONArray, total: Long,
     ): Long {
-        if (file.length() !in 1L..MAX_FILE_BYTES || total + file.length() > MAX_TOTAL_BYTES) {
-            skipped.put(JSONObject().put("file", name).put("reason", "size_limit_or_empty"))
+        if (!file.isFile || file.length() <= 0L || total >= MAX_TOTAL_BYTES) {
+            skipped.put(JSONObject().put("file", name).put("reason", "empty_or_total_limit"))
             return 0L
         }
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        val readLimit = (MAX_FILE_BYTES - 4096L).toInt()
+        val originalBytes = file.length()
+        val truncated = originalBytes > readLimit
+        if (truncated && total + readLimit > MAX_TOTAL_BYTES) {
+            skipped.put(JSONObject().put("file", name).put("reason", "total_limit"))
+            return 0L
+        }
+        val text = runCatching {
+            java.io.RandomAccessFile(file, "r").use { input ->
+                val start = if (truncated) (originalBytes - readLimit).coerceAtLeast(0L) else 0L
+                input.seek(start)
+                val bytes = ByteArray((originalBytes - start).toInt())
+                input.readFully(bytes)
+                var value = String(bytes, Charsets.UTF_8)
+                if (truncated) {
+                    val firstLine = value.indexOf('\\n')
+                    value = if (firstLine >= 0) value.substring(firstLine + 1) else value
+                    "[TRUNCATED: exported tail of $originalBytes original bytes; earlier lines omitted]\\n" + value
+                }
+                value
+            }
+        }.getOrNull()
         if (text == null) {
-            skipped.put(JSONObject().put("file", name).put("reason", "not_utf8_text"))
+            skipped.put(JSONObject().put("file", name).put("reason", "not_readable_text"))
             return 0L
         }
         val bytes = sanitize(text).toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_FILE_BYTES || total + bytes.size > MAX_TOTAL_BYTES) {
+            skipped.put(JSONObject().put("file", name).put("reason", "sanitized_size_limit"))
+            return 0L
+        }
         zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry()
-        included.put(JSONObject().put("file", name).put("bytes", bytes.size))
+        included.put(JSONObject().put("file", name).put("bytes", bytes.size)
+            .put("original_bytes", originalBytes).put("truncated", truncated)
+            .put("selection", if (truncated) "tail" else "full"))
         return bytes.size.toLong()
     }
 
@@ -217,5 +244,4 @@ Share this archive only with the VoiceStudio developer supporting this installat
         .replace(Regex("(?i)bearer\\s+[^\\s,;]+"), "Bearer [REDACTED]")
         .replace(Regex("(?i)(token|authorization|password|secret)(\\s*[=:]\\s*)[^\\s,;]+"), "$1$2[REDACTED]")
         .replace(Regex("https?://[^\\s]+"), "[URL REDACTED]")
-        .take(200_000)
 }
