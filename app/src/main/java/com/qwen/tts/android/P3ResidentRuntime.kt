@@ -120,7 +120,7 @@ internal class P3ResidentRuntime(
         digest.update(0.toByte())
         digest.update(transcript.toByteArray(Charsets.UTF_8))
         digest.update(0.toByte())
-        digest.update("4562731:icl-cache-v5-restored-speaker".toByteArray(Charsets.UTF_8))
+        digest.update("4562731:icl-cache-v6-pcm24-reference-normalization".toByteArray(Charsets.UTF_8))
         for ((name, hash) in digests()) {
             digest.update(0.toByte())
             digest.update(name.toByteArray(Charsets.UTF_8))
@@ -133,10 +133,26 @@ internal class P3ResidentRuntime(
         if (target.isFile && target.length() > 0) return target
         val temp = File.createTempFile("p3-prompt-", ".json", dir)
         try {
-            check(native.extractIclPrompt(request.reference.audio.absolutePath, transcript, temp.absolutePath)) {
-                native.getLastError() ?: "ICL extraction failed"
+            // The bundled native WAV reader accepts PCM16/PCM32/Float32, but
+            // not PCM24. Normalize only PCM24 references; preserve the
+            // Manager-verified source file and its SHA-256 identity.
+            val normalizedReference = P3ReferenceWavNormalizer.normalizeIfRequired(
+                request.reference.audio, dir
+            )
+            try {
+                val referenceForNative = normalizedReference ?: request.reference.audio
+                val extracted = native.extractIclPrompt(
+                    referenceForNative.absolutePath, transcript, temp.absolutePath
+                )
+                check(extracted) {
+                    "ICL prompt extraction failed: ${native.getLastError() ?: "native extractor returned false"}"
+                }
+            } finally {
+                normalizedReference?.delete()
             }
-            check(temp.length() > 0 && temp.renameTo(target))
+            check(temp.length() > 0 && temp.renameTo(target)) {
+                "ICL prompt extraction produced an empty or unpublishable cache file"
+            }
             return target
         } finally { temp.delete() }
     }
