@@ -217,9 +217,9 @@ Share this archive only with the VoiceStudio developer supporting this installat
                 input.readFully(bytes)
                 var value = String(bytes, Charsets.UTF_8)
                 if (truncated) {
-                    val firstLine = value.indexOf('\\n')
+                    val firstLine = value.indexOf('\n')
                     value = if (firstLine >= 0) value.substring(firstLine + 1) else value
-                    "[TRUNCATED: exported tail of $originalBytes original bytes; earlier lines omitted]\\n" + value
+                    "[TRUNCATED: exported tail of $originalBytes original bytes; earlier lines omitted]\n" + value
                 }
                 value
             }
