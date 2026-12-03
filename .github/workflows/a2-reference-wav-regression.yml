@@ -1,0 +1,67 @@
+name: A2 Reference WAV Regression
+
+on:
+  push:
+    branches:
+      - fix/a2.33.3-reference-pcm24
+    paths:
+      - 'app/src/main/java/com/qwen/tts/android/P3ReferenceWavNormalizer.kt'
+      - 'app/src/main/java/com/qwen/tts/android/P3ResidentRuntime.kt'
+      - 'app/src/test/java/com/qwen/tts/android/P3ReferenceWavNormalizerTest.kt'
+      - 'app/build.gradle.kts'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - '.github/workflows/a2-reference-wav-regression.yml'
+  pull_request:
+    branches:
+      - android-a2.31-p3
+    paths:
+      - 'app/src/main/java/com/qwen/tts/android/P3ReferenceWavNormalizer.kt'
+      - 'app/src/main/java/com/qwen/tts/android/P3ResidentRuntime.kt'
+      - 'app/src/test/java/com/qwen/tts/android/P3ReferenceWavNormalizerTest.kt'
+      - 'app/build.gradle.kts'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reference-wav-unit-tests:
+    name: Reference WAV normalization unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android JVM regression tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a2-reference-wav-test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
