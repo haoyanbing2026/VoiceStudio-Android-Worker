@@ -4,6 +4,8 @@ import android.content.Context
 import android.system.Os
 import com.qwen.tts.studio.engine.QwenEngine
 import com.qwen.tts.studio.p3.P3TaskRunner
+import com.qwen.tts.studio.p3.P3DiagnosticJournal
+import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 
@@ -21,6 +23,7 @@ internal class P3ResidentRuntime(
     private val onProgress: (Int, Int) -> Unit = { _, _ -> },
 ) : P3TaskRunner.Runtime, AutoCloseable {
     private val files = context.applicationContext.filesDir
+    private val diagnosticJournal by lazy { P3DiagnosticJournal(File(files, "p3-diagnostics")) }
     private var engine: QwenEngine? = null
     private var modelDigests: List<Pair<String, ByteArray>>? = null
     private var owner: Thread? = null
@@ -130,31 +133,85 @@ internal class P3ResidentRuntime(
         val key = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
         val dir = File(files, "a1-prompts").apply { mkdirs() }
         val target = File(dir, "$key.json")
-        if (target.isFile && target.length() > 0) return target
+        val referenceHash = sha256(request.reference.audio)
+        if (target.isFile && target.length() > 0) {
+            recordPromptStage("PROMPT_CACHE_HIT", referenceHash, request.reference.audio.length())
+            return target
+        }
+        recordPromptStage("PROMPT_CACHE_MISS", referenceHash, request.reference.audio.length())
         val temp = File.createTempFile("p3-prompt-", ".json", dir)
         try {
             // The bundled native WAV reader accepts PCM16/PCM32/Float32, but
             // not PCM24. Normalize only PCM24 references; preserve the
             // Manager-verified source file and its SHA-256 identity.
-            val normalizedReference = P3ReferenceWavNormalizer.normalizeIfRequired(
-                request.reference.audio, dir
-            )
+            recordPromptStage("PCM24_NORMALIZATION_START", referenceHash, request.reference.audio.length())
+            val normalizedReference = try {
+                P3ReferenceWavNormalizer.normalizeIfRequired(request.reference.audio, dir)
+            } catch (error: Exception) {
+                recordPromptStage("PCM24_NORMALIZATION_FAILED", referenceHash,
+                    request.reference.audio.length(), error)
+                throw error
+            }
+            if (normalizedReference != null) {
+                recordPromptStage("PCM24_NORMALIZATION_COMPLETE", referenceHash, normalizedReference.length())
+            } else {
+                recordPromptStage("REFERENCE_NATIVE_FORMAT_PASSTHROUGH", referenceHash, request.reference.audio.length())
+            }
             try {
                 val referenceForNative = normalizedReference ?: request.reference.audio
+                recordPromptStage("ICL_PROMPT_EXTRACTION_START", referenceHash, referenceForNative.length())
                 val extracted = native.extractIclPrompt(
                     referenceForNative.absolutePath, transcript, temp.absolutePath
                 )
-                check(extracted) {
-                    "ICL prompt extraction failed: ${native.getLastError() ?: "native extractor returned false"}"
+                if (!extracted) {
+                    val message = native.getLastError() ?: "native extractor returned false"
+                    recordPromptStage("ICL_PROMPT_EXTRACTION_FAILED", referenceHash, referenceForNative.length(),
+                        IllegalStateException(message))
+                    error("ICL prompt extraction failed: $message")
                 }
+                check(temp.length() > 0) { "ICL prompt extraction returned success but produced an empty file" }
+                recordPromptStage("ICL_PROMPT_EXTRACTION_COMPLETE", referenceHash, referenceForNative.length())
             } finally {
                 normalizedReference?.delete()
             }
             check(temp.length() > 0 && temp.renameTo(target)) {
                 "ICL prompt extraction produced an empty or unpublishable cache file"
             }
+            recordPromptStage("PROMPT_CACHE_PUBLISHED", referenceHash, target.length())
             return target
+        } catch (error: Exception) {
+            recordPromptStage("PROMPT_PREPARATION_FAILED", referenceHash, request.reference.audio.length(), error)
+            throw error
         } finally { temp.delete() }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count > 0) digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
+    private fun recordPromptStage(stage: String, referenceHash: String, bytes: Long, error: Exception? = null) {
+        val record = JSONObject()
+            .put("timestamp_epoch_ms", System.currentTimeMillis())
+            .put("event", stage)
+            .put("reference_audio_sha256", referenceHash)
+            .put("reference_bytes", bytes)
+        if (error != null) {
+            record.put("error_type", error.javaClass.simpleName)
+                .put("error_message", error.message.orEmpty().take(1200))
+                .put("error_origin", error.stackTrace.firstOrNull()?.let {
+                    it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber
+                } ?: "unknown")
+        }
+        diagnosticJournal.append(record)
     }
 
     override fun synthesize(request: P3TaskRunner.Request): P3TaskRunner.Output {
