@@ -70,6 +70,7 @@ Share this archive only with the VoiceStudio developer supporting this installat
         return included.length()
     }
 
+    @Suppress("DEPRECATION")
     private fun buildSummary(app: Context, root: File): JSONObject {
         val info = app.packageManager.getPackageInfo(app.packageName, 0)
         val versionCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
