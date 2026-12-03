@@ -7,6 +7,7 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.security.MessageDigest
 
 class P3ReferenceWavNormalizerTest {
     @Test
@@ -25,9 +26,13 @@ class P3ReferenceWavNormalizerTest {
                 ),
             )
 
+            val sourceHashBefore = sha256(source)
             val normalized = requireNotNull(
                 P3ReferenceWavNormalizer.normalizeIfRequired(source, directory)
             )
+            // Normalization is an adapter for native ICL only: the Manager-verified
+            // reference asset must remain byte-for-byte identical.
+            assertEquals(sourceHashBefore, sha256(source))
             RandomAccessFile(normalized, "r").use { wav ->
                 wav.seek(22)
                 assertEquals(1, readU16(wav))
@@ -56,6 +61,19 @@ class P3ReferenceWavNormalizerTest {
         } finally {
             directory.deleteRecursively()
         }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     private fun writePcm24Wav(
