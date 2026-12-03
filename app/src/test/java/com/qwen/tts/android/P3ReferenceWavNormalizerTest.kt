@@ -52,6 +52,33 @@ class P3ReferenceWavNormalizerTest {
     }
 
     @Test
+    fun doesNotApplyPcm24ConversionSizeLimitToNativeSupportedPcm16() {
+        val directory = createTempDir(prefix = "p3-large-pcm16-test-")
+        try {
+            val source = File(directory, "large-reference-16bit.wav")
+            val dataSize = 64L * 1024L * 1024L + 2L
+            RandomAccessFile(source, "rw").use { wav ->
+                wav.write("RIFF".toByteArray(Charsets.US_ASCII))
+                writeU32(wav, 36L + dataSize)
+                wav.write("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+                writeU32(wav, 16L)
+                writeU16(wav, 1)
+                writeU16(wav, 1)
+                writeU32(wav, 24000L)
+                writeU32(wav, 48000L)
+                writeU16(wav, 2)
+                writeU16(wav, 16)
+                wav.write("data".toByteArray(Charsets.US_ASCII))
+                writeU32(wav, dataSize)
+                wav.setLength(44L + dataSize)
+            }
+            assertNull(P3ReferenceWavNormalizer.normalizeIfRequired(source, directory))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun leavesNativeSupportedPcm16ReferenceUnchanged() {
         val directory = createTempDir(prefix = "p3-pcm16-test-")
         try {
@@ -136,6 +163,18 @@ class P3ReferenceWavNormalizerTest {
     }
 
     private fun u32(out: DataOutputStream, value: Long) {
+        out.write((value and 0xffL).toInt())
+        out.write(((value ushr 8) and 0xffL).toInt())
+        out.write(((value ushr 16) and 0xffL).toInt())
+        out.write(((value ushr 24) and 0xffL).toInt())
+    }
+
+    private fun writeU16(out: RandomAccessFile, value: Int) {
+        out.write(value and 0xff)
+        out.write((value ushr 8) and 0xff)
+    }
+
+    private fun writeU32(out: RandomAccessFile, value: Long) {
         out.write((value and 0xffL).toInt())
         out.write(((value ushr 8) and 0xffL).toInt())
         out.write(((value ushr 16) and 0xffL).toInt())
