@@ -1,0 +1,143 @@
+package com.qwen.tts.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+
+class P3ReferenceWavNormalizerTest {
+    @Test
+    fun convertsStereoPcm24ToMonoPcm16WithoutChangingSampleRateOrDuration() {
+        val directory = createTempDir(prefix = "p3-pcm24-test-")
+        try {
+            val source = File(directory, "reference-24bit.wav")
+            writePcm24Wav(
+                source = source,
+                sampleRate = 48000,
+                channels = 2,
+                frames = listOf(
+                    intArrayOf(0x7fffff, 0x7fffff),
+                    intArrayOf(-0x800000, -0x800000),
+                    intArrayOf(0x400000, -0x400000),
+                ),
+            )
+
+            val normalized = requireNotNull(
+                P3ReferenceWavNormalizer.normalizeIfRequired(source, directory)
+            )
+            RandomAccessFile(normalized, "r").use { wav ->
+                wav.seek(22)
+                assertEquals(1, readU16(wav))
+                assertEquals(48000L, readU32(wav))
+                wav.seek(34)
+                assertEquals(16, readU16(wav))
+                wav.seek(40)
+                assertEquals(6L, readU32(wav))
+                assertEquals(32767, readU16(wav).toShort().toInt())
+                assertEquals(-32768, readU16(wav).toShort().toInt())
+                assertEquals(0, readU16(wav).toShort().toInt())
+            }
+            normalized.delete()
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun leavesNativeSupportedPcm16ReferenceUnchanged() {
+        val directory = createTempDir(prefix = "p3-pcm16-test-")
+        try {
+            val source = File(directory, "reference-16bit.wav")
+            writePcm16Wav(source)
+            assertNull(P3ReferenceWavNormalizer.normalizeIfRequired(source, directory))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun writePcm24Wav(
+        source: File,
+        sampleRate: Int,
+        channels: Int,
+        frames: List<IntArray>,
+    ) {
+        val blockAlign = channels * 3
+        val dataSize = frames.size * blockAlign
+        DataOutputStream(FileOutputStream(source)).use { out ->
+            ascii(out, "RIFF")
+            u32(out, 36L + dataSize)
+            ascii(out, "WAVEfmt ")
+            u32(out, 16)
+            u16(out, 1)
+            u16(out, channels)
+            u32(out, sampleRate.toLong())
+            u32(out, sampleRate.toLong() * blockAlign)
+            u16(out, blockAlign)
+            u16(out, 24)
+            ascii(out, "data")
+            u32(out, dataSize.toLong())
+            frames.forEach { frame -> frame.forEach { sample -> u24(out, sample) } }
+        }
+    }
+
+    private fun writePcm16Wav(source: File) {
+        DataOutputStream(FileOutputStream(source)).use { out ->
+            ascii(out, "RIFF")
+            u32(out, 40)
+            ascii(out, "WAVEfmt ")
+            u32(out, 16)
+            u16(out, 1)
+            u16(out, 1)
+            u32(out, 24000)
+            u32(out, 48000)
+            u16(out, 2)
+            u16(out, 16)
+            ascii(out, "data")
+            u32(out, 4)
+            u16(out, 0)
+            u16(out, 0x1000)
+        }
+    }
+
+    private fun ascii(out: DataOutputStream, value: String) {
+        out.write(value.toByteArray(Charsets.US_ASCII))
+    }
+
+    private fun u16(out: DataOutputStream, value: Int) {
+        out.write(value and 0xff)
+        out.write((value ushr 8) and 0xff)
+    }
+
+    private fun u24(out: DataOutputStream, value: Int) {
+        out.write(value and 0xff)
+        out.write((value ushr 8) and 0xff)
+        out.write((value ushr 16) and 0xff)
+    }
+
+    private fun u32(out: DataOutputStream, value: Long) {
+        out.write((value and 0xffL).toInt())
+        out.write(((value ushr 8) and 0xffL).toInt())
+        out.write(((value ushr 16) and 0xffL).toInt())
+        out.write(((value ushr 24) and 0xffL).toInt())
+    }
+
+    private fun readU16(input: RandomAccessFile): Int {
+        val a = input.read()
+        val b = input.read()
+        return a or (b shl 8)
+    }
+
+    private fun readU32(input: RandomAccessFile): Long {
+        val a = input.read()
+        val b = input.read()
+        val c = input.read()
+        val d = input.read()
+        return (a.toLong() and 0xffL) or
+            ((b.toLong() and 0xffL) shl 8) or
+            ((c.toLong() and 0xffL) shl 16) or
+            ((d.toLong() and 0xffL) shl 24)
+    }
+}
