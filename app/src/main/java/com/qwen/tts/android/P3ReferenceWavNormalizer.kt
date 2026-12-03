@@ -30,6 +30,9 @@ internal object P3ReferenceWavNormalizer {
     fun normalizeIfRequired(source: File, tempDirectory: File): File? {
         val info = inspect(source)
         if (info.format != PCM_FORMAT || info.bitsPerSample != 24) return null
+        require(source.length() <= MAX_REFERENCE_BYTES) {
+            "24-bit reference WAV exceeds normalization limit: ${source.length()} bytes"
+        }
 
         require(info.channels in 1..8) { "Unsupported reference WAV channel count: ${info.channels}" }
         require(info.sampleRate in MIN_SAMPLE_RATE..MAX_SAMPLE_RATE) {
@@ -102,8 +105,10 @@ internal object P3ReferenceWavNormalizer {
     }
 
     private fun inspect(source: File): WavInfo {
-        require(source.isFile && source.length() in 44L..MAX_REFERENCE_BYTES) {
-            "Reference WAV is missing, empty, or exceeds the supported size"
+        // Do not impose the PCM24 conversion limit on formats passed through
+        // unchanged; native-supported reference WAVs may legitimately be larger.
+        require(source.isFile && source.length() >= 44L) {
+            "Reference WAV is missing or empty"
         }
         RandomAccessFile(source, "r").use { input ->
             require(readAscii(input, 4) == "RIFF") { "Reference audio is not a RIFF WAV file" }
