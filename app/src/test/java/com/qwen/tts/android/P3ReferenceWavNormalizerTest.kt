@@ -52,6 +52,31 @@ class P3ReferenceWavNormalizerTest {
     }
 
     @Test
+    fun convertsExtensiblePcm24ReferenceToMonoPcm16() {
+        val directory = createTempDir(prefix = "p3-extensible-pcm24-test-")
+        try {
+            val source = File(directory, "reference-extensible-24bit.wav")
+            writeExtensiblePcm24Wav(source)
+            val normalized = requireNotNull(
+                P3ReferenceWavNormalizer.normalizeIfRequired(source, directory)
+            )
+            RandomAccessFile(normalized, "r").use { wav ->
+                wav.seek(22)
+                assertEquals(1, readU16(wav))
+                assertEquals(48000L, readU32(wav))
+                wav.seek(34)
+                assertEquals(16, readU16(wav))
+                wav.seek(40)
+                assertEquals(2L, readU32(wav))
+                assertEquals(16384, readU16(wav).toShort().toInt())
+            }
+            normalized.delete()
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun doesNotApplyPcm24ConversionSizeLimitToNativeSupportedPcm16() {
         val directory = createTempDir(prefix = "p3-large-pcm16-test-")
         try {
@@ -125,6 +150,33 @@ class P3ReferenceWavNormalizerTest {
             ascii(out, "data")
             u32(out, dataSize.toLong())
             frames.forEach { frame -> frame.forEach { sample -> u24(out, sample) } }
+        }
+    }
+
+    private fun writeExtensiblePcm24Wav(source: File) {
+        val dataSize = 6
+        DataOutputStream(FileOutputStream(source)).use { out ->
+            ascii(out, "RIFF")
+            u32(out, 60L + dataSize)
+            ascii(out, "WAVEfmt ")
+            u32(out, 40)
+            u16(out, 0xfffe)
+            u16(out, 2)
+            u32(out, 48000)
+            u32(out, 48000L * 6L)
+            u16(out, 6)
+            u16(out, 24)
+            u16(out, 22) // extension size
+            u16(out, 24) // valid bits per sample
+            u32(out, 3) // front-left + front-right channel mask
+            out.write(byteArrayOf(
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                0x80.toByte(), 0x00, 0x00, 0xaa.toByte(), 0x00, 0x38, 0x9b.toByte(), 0x71
+            ))
+            ascii(out, "data")
+            u32(out, dataSize.toLong())
+            u24(out, 0x400000)
+            u24(out, 0x400000)
         }
     }
 
