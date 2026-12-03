@@ -2629,7 +2629,6 @@ private fun WorkerOnlyApp() {
         ) {
             Text("VoiceStudio Worker", style = MaterialTheme.typography.headlineSmall)
             Text("Android · P3", style = MaterialTheme.typography.bodyMedium)
-            P3WorkerPanel()
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(
                     Modifier.fillMaxWidth().padding(16.dp),
@@ -2655,6 +2654,7 @@ private fun WorkerOnlyApp() {
                     }
                 }
             }
+            P3WorkerPanel()
         }
     }
 }
