@@ -97,6 +97,7 @@ class P3HealthService : Service() {
             handler.removeCallbacks(coldStartRestart)
             coldStartScheduled = false
             recordRecovery("WORKER_USER_STOP_REQUESTED")
+            recordPowerSnapshot("POWER_AT_WORKER_STOP")
             P3WorkerSettings.setEnabled(this, false)
             stopping = true
             handler.removeCallbacks(recoveryRestart)
@@ -189,6 +190,7 @@ class P3HealthService : Service() {
         ensureForeground()
         acquireCpuLock()
         acquireWifiLock()
+        recordPowerSnapshot("POWER_AT_SESSION_START")
         nodeId = client.nodeId
         production = profile.production
         retryCount = 0
@@ -270,6 +272,7 @@ class P3HealthService : Service() {
         resident?.requestStop()
         startedAt = 0L
         detail = "RESTART_REQUIRED"
+        recordPowerSnapshot("POWER_AT_QUARANTINE")
         lastError = "Vulkan DeviceLost; process restart required"
         cpuLock?.let { if (it.isHeld) it.release() }
         cpuLock = null
@@ -277,6 +280,29 @@ class P3HealthService : Service() {
         wifiLock = null
         renderResident()
         if (resident == null) scheduleProcessRecovery()
+    }
+
+    private fun recordPowerSnapshot(event: String) {
+        // Android public APIs do not expose every OEM performance-mode setting.
+        runCatching {
+            val power = getSystemService(PowerManager::class.java)
+            val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val record = org.json.JSONObject()
+                .put("timestamp_epoch_ms", System.currentTimeMillis())
+                .put("event", event)
+                .put("process_id", android.os.Process.myPid())
+                .put("power_save", power.isPowerSaveMode)
+                .put("device_idle", power.isDeviceIdleMode)
+                .put("interactive", power.isInteractive)
+            if (android.os.Build.VERSION.SDK_INT >= 29)
+                record.put("thermal_status", power.currentThermalStatus)
+            battery?.let {
+                val temperature = it.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                if (temperature != Int.MIN_VALUE) record.put("battery_temperature_c", temperature / 10.0)
+                record.put("charging_source", it.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0))
+            }
+            P3DiagnosticJournal(File(filesDir, "p3-diagnostics")).append(record)
+        }
     }
 
     private fun recordRecovery(event: String, delayMs: Long = 0L) {
@@ -364,6 +390,7 @@ class P3HealthService : Service() {
         }
         when {
             event == "REFERENCE" -> {
+                recordPowerSnapshot("POWER_AT_TASK_START")
                 startedAt = android.os.SystemClock.elapsedRealtime()
                 frames = 0
                 budget = 0
