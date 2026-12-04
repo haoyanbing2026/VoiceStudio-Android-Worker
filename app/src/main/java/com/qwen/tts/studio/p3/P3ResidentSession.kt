@@ -39,6 +39,10 @@ internal class P3ResidentSession(
                         profile.modelFingerprint, onProgress = { frames, max -> onEvent("progress:$frames:$max") })
                     runtime = owned
                     owned.verifyModelIdentity()
+                    if (stop.get()) return@execute
+                    onEvent("GPU_PREFLIGHT")
+                    owned.verifyGpuBeforeRegistration()
+                    if (stop.get()) return@execute
                     val cache = P3ReferenceCache(File(app.filesDir, "p3-reference-cache"))
                     val journal = P3DiagnosticJournal(File(app.filesDir, "p3-diagnostics"))
                     val runner = P3TaskRunner(
