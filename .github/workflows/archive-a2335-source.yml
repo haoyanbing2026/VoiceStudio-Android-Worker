@@ -1,0 +1,45 @@
+name: A2.33.5 Pinned Source Archive
+
+on:
+  push:
+    branches:
+      - archive/a2.33.5-source-package
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact A2.33.5 source and pinned submodule
+        uses: actions/checkout@v4
+        with:
+          ref: 66687e56f288e978a5f2a7ed5e629c1cd479eea1
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Verify source identity and archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="66687e56f288e978a5f2a7ed5e629c1cd479eea1"
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$expected"
+          git submodule status --recursive | tee submodules.txt
+          mkdir -p dist
+          zip -qr "dist/VoiceStudio-Android-Worker-A2.33.5-source-66687e56f288.zip" . \
+            -x ".git/*" "*/.git/*" "*/build/*" "*/.gradle/*" "*/.idea/*" \
+               "*/.cxx/*" "*/outputs/*" "local.properties" "*.jks" "*.keystore"
+          sha256sum dist/*.zip | tee dist/SHA256SUMS.txt
+          printf '%s\\n' "$actual" > dist/SOURCE_COMMIT.txt
+          cp submodules.txt dist/SUBMODULES.txt
+
+      - name: Upload pinned source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: voicestudio-android-a2.33.5-pinned-source
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
