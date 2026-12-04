@@ -1,6 +1,11 @@
 #include <jni.h>
 #include <exception>
 #include "ggml.h"
+#include "ggml-backend.h"
+#include <cmath>
+#ifdef QWEN3_TTS_VULKAN_ENABLED
+#include "ggml-vulkan.h"
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +25,57 @@ static void vs_ggml_log(enum ggml_log_level level, const char * message, void *)
     std::fflush(f);
     fsync(fileno(f));
     std::fclose(f);
+}
+
+// Independent, small Vulkan smoke test. Never falls back to CPU.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_qwen_tts_studio_engine_QwenEngine_nativeProbeVulkan(JNIEnv* env, jobject) {
+#ifdef QWEN3_TTS_VULKAN_ENABLED
+    ggml_backend_t backend = nullptr;
+    ggml_context* ctx = nullptr;
+    ggml_backend_buffer_t buffer = nullptr;
+    const char* status = "GPU_PREFLIGHT_FAILED";
+    try {
+        if (ggml_backend_vk_get_device_count() > 0)
+            backend = ggml_backend_vk_init(0);
+        if (backend) {
+            ggml_init_params params = {ggml_tensor_overhead() * 8 + ggml_graph_overhead_custom(16, false), nullptr, true};
+            ctx = ggml_init(params);
+            if (ctx) {
+                auto* x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 64);
+                auto* y = ggml_add(ctx, x, x);
+                auto* graph = ggml_new_graph_custom(ctx, 16, false);
+                ggml_build_forward_expand(graph, y);
+                buffer = ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_get_default_buffer_type(backend));
+                if (buffer) {
+                    float input[64], output[64];
+                    for (int i = 0; i < 64; ++i) input[i] = float(i) * 0.125f;
+                    ggml_backend_tensor_set(x, input, 0, sizeof(input));
+                    if (ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS) {
+                        ggml_backend_synchronize(backend);
+                        ggml_backend_tensor_get(y, output, 0, sizeof(output));
+                        bool ok = true;
+                        for (int i = 0; i < 64; ++i)
+                            if (!std::isfinite(output[i]) || std::abs(output[i] - 2.0f * input[i]) > 0.0001f) ok = false;
+                        if (ok) status = "GPU_PREFLIGHT_OK";
+                    }
+                }
+            }
+        }
+        if (buffer) { ggml_backend_buffer_free(buffer); buffer = nullptr; }
+        if (ctx) { ggml_free(ctx); ctx = nullptr; }
+        if (backend) { ggml_backend_free(backend); backend = nullptr; }
+    } catch (const std::exception& e) {
+        // Do not perform additional driver calls on a potentially lost device.
+        vs_ggml_log(GGML_LOG_LEVEL_ERROR, e.what(), nullptr);
+        return env->NewStringUTF("GPU_PREFLIGHT_QUARANTINE");
+    } catch (...) {
+        return env->NewStringUTF("GPU_PREFLIGHT_QUARANTINE");
+    }
+    return env->NewStringUTF(status);
+#else
+    return env->NewStringUTF("GPU_PREFLIGHT_UNAVAILABLE");
+#endif
 }
 
 namespace qwen3_tts { extern thread_local int a2_termination; extern thread_local double a26_stage_ms[4]; }
