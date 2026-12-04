@@ -34,6 +34,17 @@ class P3HealthService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var bootRestoreRequested = false
     private var production = true
+    private var recoveryScheduled = false
+    private val recoveryRestart = Runnable {
+        recoveryScheduled = false
+        if (!stopping && resident == null && P3ResidentRuntime.requiresProcessRestart() &&
+            P3WorkerSettings.load(this).enabled) {
+            recordRecovery("PROCESS_RESTART_REQUESTED")
+            // Keep the started sticky service registered with Android. Do not call
+            // stopSelf: the system owns recreation of the dead service process.
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -75,6 +86,8 @@ class P3HealthService : Service() {
         if (intent?.action == ACTION_STOP) {
             P3WorkerSettings.setEnabled(this, false)
             stopping = true
+            handler.removeCallbacks(recoveryRestart)
+            recoveryScheduled = false
             handler.removeCallbacks(reconnect)
             resident?.requestStop()
             if (resident == null) stopSelf()
@@ -111,7 +124,7 @@ class P3HealthService : Service() {
         if (P3ResidentRuntime.requiresProcessRestart()) {
             ensureForeground()
             quarantineResident()
-            return START_NOT_STICKY
+            return START_STICKY
         }
         if (resident == null) {
             stopping = false
@@ -221,6 +234,33 @@ class P3HealthService : Service() {
         wifiLock?.let { if (it.isHeld) it.release() }
         wifiLock = null
         renderResident()
+        if (resident == null) scheduleProcessRecovery()
+    }
+
+    private fun recordRecovery(event: String, delayMs: Long = 0L) {
+        P3DiagnosticJournal(File(filesDir, "p3-diagnostics")).append(
+            org.json.JSONObject().put("timestamp_epoch_ms", System.currentTimeMillis())
+                .put("event", event).put("delay_ms", delayMs)
+                .put("process_id", android.os.Process.myPid()))
+    }
+
+    private fun scheduleProcessRecovery() {
+        if (recoveryScheduled || stopping || !P3WorkerSettings.load(this).enabled) return
+        val prefs = getSharedPreferences("p3_worker_recovery", MODE_PRIVATE)
+        val previous = prefs.getString("restart_history", "").orEmpty()
+            .split(',').mapNotNull { it.toLongOrNull() }
+        val decision = P3RecoveryPolicy.decide(System.currentTimeMillis(), previous)
+        val delay = decision.delayMs
+        if (delay == null || !prefs.edit().putString("restart_history",
+                decision.timestamps.joinToString(",")).commit()) {
+            recordRecovery("PROCESS_RESTART_BLOCKED")
+            return
+        }
+        recoveryScheduled = true
+        recordRecovery("PROCESS_RESTART_SCHEDULED", delay)
+        detail = "RECOVERING_PROCESS"
+        renderResident()
+        handler.postDelayed(recoveryRestart, delay)
     }
 
     private fun ensureForeground() {
@@ -360,6 +400,7 @@ class P3HealthService : Service() {
             "STOPPING" -> "正在停止"
             "FAILED" -> "任务异常 · $lastError"
             "RESTART_REQUIRED" -> "GPU设备异常 · 请重启应用进程"
+            "RECOVERING_PROCESS" -> "GPU设备异常 · 正在恢复进程"
             else -> "正在连接总控"
         }
         val open = PendingIntent.getActivity(
@@ -388,6 +429,8 @@ class P3HealthService : Service() {
     }
 
     private fun stopWorker() {
+        handler.removeCallbacks(recoveryRestart)
+        recoveryScheduled = false
         stopping = true
         handler.removeCallbacks(reconnect)
         resident?.requestStop()
@@ -400,6 +443,8 @@ class P3HealthService : Service() {
     }
 
     private fun shutdown() {
+        handler.removeCallbacks(recoveryRestart)
+        recoveryScheduled = false
         handler.removeCallbacks(tick)
         handler.removeCallbacks(reconnect)
         resident?.requestStop()
