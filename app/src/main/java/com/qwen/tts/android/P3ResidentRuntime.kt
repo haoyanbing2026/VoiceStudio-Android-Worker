@@ -29,6 +29,14 @@ internal class P3ResidentRuntime(
     private var owner: Thread? = null
     private var poisoned = false
     private var closed = false
+    private fun recordLifecycle(event: String) {
+        runCatching {
+            diagnosticJournal.append(JSONObject()
+                .put("timestamp_epoch_ms", System.currentTimeMillis())
+                .put("event", event)
+                .put("process_id", android.os.Process.myPid()))
+        }
+    }
 
     private fun requireOwner() {
         val current = Thread.currentThread()
@@ -74,6 +82,7 @@ internal class P3ResidentRuntime(
     private fun load(): QwenEngine {
         engine?.let { return it }
         verifyModelIdentity()
+        recordLifecycle("NATIVE_ENGINE_LOAD_BEGIN")
         val native = QwenEngine()
         engine = native
         try {
@@ -92,6 +101,7 @@ internal class P3ResidentRuntime(
                 native.getLastError() ?: "Native model load failed"
             }
             native.setProgressCallback { frames, max -> runCatching { onProgress(frames, max) }; Unit }
+            recordLifecycle("NATIVE_ENGINE_LOAD_COMPLETE")
             return native
         } catch (e: Exception) {
             markLost(e.message.orEmpty())
@@ -257,8 +267,22 @@ internal class P3ResidentRuntime(
         requireOwner()
         if (closed) return
         closed = true
-        if (!poisoned && !processPoisoned) engine?.close()
-        engine = null
+        val native = engine
+        if (native != null) {
+            if (!poisoned && !processPoisoned) {
+                recordLifecycle("NATIVE_ENGINE_CLOSE_BEGIN")
+                try {
+                    native.close()
+                    recordLifecycle("NATIVE_ENGINE_CLOSE_COMPLETE")
+                } catch (e: Exception) {
+                    recordLifecycle("NATIVE_ENGINE_CLOSE_FAILED")
+                    throw e
+                } finally { engine = null }
+            } else {
+                recordLifecycle("NATIVE_ENGINE_CLOSE_QUARANTINED")
+                engine = null
+            }
+        }
     }
 
     companion object {
