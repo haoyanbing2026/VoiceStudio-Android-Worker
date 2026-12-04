@@ -79,6 +79,38 @@ internal class P3ResidentRuntime(
         return actual
     }
 
+    /** Called on the resident owner thread before registration, once per process. */
+    fun verifyGpuBeforeRegistration() {
+        requireOwner()
+        check(!processPoisoned) { "Native environment quarantined" }
+        if (gpuPreflightPassed) return
+        val dir = File(files, "p3-diagnostics").apply { mkdirs() }
+        val trace = File.createTempFile("preflight-", ".stages", dir)
+        val key = "VOICESTUDIO_DECODER_TRACE"
+        val previous = Os.getenv(key)
+        recordLifecycle("GPU_PREFLIGHT_BEGIN")
+        try {
+            Os.setenv(key, trace.absolutePath, true)
+            nativeEnvironmentUsed = true
+            val status = QwenEngine().use { it.probeVulkan() }
+            trace.useLines { lines -> lines.forEach { markLost(it) } }
+            recordLifecycle(status)
+            if (status != "GPU_PREFLIGHT_OK" || processPoisoned) {
+                processPoisoned = true
+                poisoned = true
+                error("GPU preflight rejected: " + status)
+            }
+            gpuPreflightPassed = true
+        } catch (e: Exception) {
+            processPoisoned = true
+            poisoned = true
+            recordLifecycle("GPU_PREFLIGHT_REJECTED")
+            throw e
+        } finally {
+            if (previous == null) Os.unsetenv(key) else Os.setenv(key, previous, true)
+        }
+    }
+
     private fun load(): QwenEngine {
         engine?.let { return it }
         verifyModelIdentity()
@@ -289,6 +321,7 @@ internal class P3ResidentRuntime(
 
     companion object {
         @Volatile private var processPoisoned = false
+        @Volatile private var gpuPreflightPassed = false
         @Volatile private var nativeEnvironmentUsed = false
         fun requiresProcessRestart(): Boolean = processPoisoned
         // A clean native close does not necessarily discard driver-level process caches.
