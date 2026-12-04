@@ -1,5 +1,6 @@
 package com.qwen.tts.studio.p3
 
+import com.qwen.tts.android.P3ResidentRuntime
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -105,15 +106,17 @@ internal class P3WorkerLoop(
                     }
                     event("worker_result_acknowledged")
                 } catch (e: Exception) {
-                    event("attempt_failed:" + e.javaClass.simpleName)
+                    val deviceLost = P3ResidentRuntime.requiresProcessRestart()
+                    if (deviceLost) requestStop()
+                    event("attempt_failed:" + if (deviceLost) "VulkanDeviceLost" else e.javaClass.simpleName)
                     if (uploadStarted) {
                         // Ambiguous POST: never resubmit or issue a conflicting fail.
                         break
                     }
                     try {
-                        client.reportFailure(task, e.javaClass.simpleName,
+                        client.reportFailure(task, if (deviceLost) "VulkanDeviceLost" else e.javaClass.simpleName,
                             // Only expose known fixed validation messages; never arbitrary server text or credentials.
-                            when (e.message) {
+                            if (deviceLost) "Vulkan DeviceLost; process restart required" else when (e.message) {
                                 "Sampling parameter hash mismatch", "Task lease expired",
                                 "Task model identity mismatch", "Android task mode mismatch",
                                 "Invalid reference identity", "Unsupported task language",
