@@ -35,6 +35,15 @@ class P3HealthService : Service() {
     private var bootRestoreRequested = false
     private var production = true
     private var recoveryScheduled = false
+    private var coldStartScheduled = false
+    private val coldStartRestart = Runnable {
+        coldStartScheduled = false
+        if (!stopping && resident == null && coldStartRequired &&
+            P3WorkerSettings.load(this).enabled) {
+            recordRecovery("COLD_START_PROCESS_RESTART_REQUESTED")
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
     private val recoveryRestart = Runnable {
         recoveryScheduled = false
         if (!stopping && resident == null && P3ResidentRuntime.requiresProcessRestart() &&
@@ -84,6 +93,10 @@ class P3HealthService : Service() {
             recordBootRestore("SERVICE_STARTED", "")
         }
         if (intent?.action == ACTION_STOP) {
+            coldStartRequired = true
+            handler.removeCallbacks(coldStartRestart)
+            coldStartScheduled = false
+            recordRecovery("WORKER_USER_STOP_REQUESTED")
             P3WorkerSettings.setEnabled(this, false)
             stopping = true
             handler.removeCallbacks(recoveryRestart)
@@ -121,11 +134,15 @@ class P3HealthService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // A rapid stop/start must wait for the old session to drain first.
+        if (stopping && resident != null) return START_STICKY
+        stopping = false
         if (P3ResidentRuntime.requiresProcessRestart()) {
             ensureForeground()
             quarantineResident()
             return START_STICKY
         }
+        if (resident == null && prepareColdStart()) return START_STICKY
         if (resident == null) {
             stopping = false
             runCatching { startProduction(config) }.onFailure {
@@ -191,9 +208,14 @@ class P3HealthService : Service() {
                 handler.post {
                     if (resident === session) {
                         resident = null
-                        if (stopping || !P3WorkerSettings.load(this).enabled) {
+                        if (!P3WorkerSettings.load(this).enabled) {
                             stopping = false
                             stopSelf()
+                        } else if (stopping) {
+                            // User re-enabled while graceful stop was in progress.
+                            stopping = false
+                            if (P3ResidentRuntime.requiresProcessRestart()) quarantineResident()
+                            else if (!prepareColdStart()) handler.post(reconnect)
                         } else if (P3ResidentRuntime.requiresProcessRestart()) {
                             quarantineResident()
                         } else {
@@ -220,6 +242,26 @@ class P3HealthService : Service() {
             handler.removeCallbacks(tick)
             throw e
         }
+    }
+
+    /** Only explicit stop/start requests use this path; network retries do not. */
+    private fun prepareColdStart(): Boolean {
+        if (!coldStartRequired) return false
+        if (!P3ResidentRuntime.hasUsedNativeEnvironment()) {
+            coldStartRequired = false
+            return false
+        }
+        if (coldStartScheduled) return true
+        check(resident == null)
+        ensureForeground()
+        handler.removeCallbacks(reconnect)
+        coldStartScheduled = true
+        detail = "COLD_START"
+        startedAt = 0L
+        recordRecovery("COLD_START_PROCESS_RESTART_SCHEDULED", 1000L)
+        renderResident()
+        handler.postDelayed(coldStartRestart, 1000L)
+        return true
     }
 
     private fun quarantineResident() {
@@ -401,6 +443,7 @@ class P3HealthService : Service() {
             "FAILED" -> "任务异常 · $lastError"
             "RESTART_REQUIRED" -> "GPU设备异常 · 请重启应用进程"
             "RECOVERING_PROCESS" -> "GPU设备异常 · 正在恢复进程"
+            "COLD_START" -> "正在刷新原生引擎环境"
             else -> "正在连接总控"
         }
         val open = PendingIntent.getActivity(
@@ -429,6 +472,8 @@ class P3HealthService : Service() {
     }
 
     private fun stopWorker() {
+        handler.removeCallbacks(coldStartRestart)
+        coldStartScheduled = false
         handler.removeCallbacks(recoveryRestart)
         recoveryScheduled = false
         stopping = true
@@ -443,6 +488,8 @@ class P3HealthService : Service() {
     }
 
     private fun shutdown() {
+        handler.removeCallbacks(coldStartRestart)
+        coldStartScheduled = false
         handler.removeCallbacks(recoveryRestart)
         recoveryScheduled = false
         handler.removeCallbacks(tick)
@@ -464,6 +511,8 @@ class P3HealthService : Service() {
     }
 
     companion object {
+        // Process-local only: a new process is already a cold start.
+        private var coldStartRequired = false
         const val ACTION_PRODUCTION_START = "com.voicestudio.p3.PRODUCTION_START"
         const val ACTION_RESTORE = "com.voicestudio.p3.RESTORE"
         const val ACTION_STOP = "com.voicestudio.p3.STOP"
