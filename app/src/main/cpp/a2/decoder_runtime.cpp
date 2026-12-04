@@ -1702,8 +1702,17 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                 for (int i = 0; d_ok && i < ggml_graph_n_nodes(gd); ++i)
                                     d_ok = ggml_backend_sched_get_tensor_backend(dr.sched, ggml_graph_node(gd, i)) == state.backend;
                                 decoder_stage(d_ok ? "A2815_D_GPU_BINDING_OK" : "A2815_D_GPU_BINDING_FAILED", n_frames);
+                                memory_checkpoint("before_D_compute");
                                 for (int i = 0; d_ok && i < ggml_graph_n_nodes(gd); ++i) {
                                     auto * node = ggml_graph_node(gd, i);
+                                    // Distinguish a pre-existing device failure from a large D matmul failure.
+                                    const bool large_matmul = node->op == GGML_OP_MUL_MAT && ggml_nbytes(node) >= 128ULL * 1024 * 1024;
+                                    if (large_matmul) {
+                                        memory_checkpoint("before_D_large_matmul");
+                                        decoder_stage("A2335_D_LARGE_MATMUL_PREFLIGHT", i);
+                                        d_ok = health_probe();
+                                        if (!d_ok) { error_msg = "D large matmul preflight failed"; break; }
+                                    }
                                     if (const char * path = std::getenv("VOICESTUDIO_DECODER_TRACE")) {
                                         if (FILE * f = std::fopen(path, "a")) {
                                             std::fprintf(f, "A2815_D_NODE_BEGIN index=%d name=%s op=%s bytes=%zu\n", i, node->name, ggml_op_name(node->op), ggml_nbytes(node));
@@ -1712,7 +1721,14 @@ if (bound && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"C"
                                     }
                                     auto view = ggml_graph_view(gd, i, i+1);
                                     d_ok = timed_compute(&view, 'D', i) == GGML_STATUS_SUCCESS;
-                                    if (d_ok) { timed_sync(i); d_ok = health_probe(); }
+                                    if (d_ok) {
+                                        timed_sync(i);
+                                        if (large_matmul) {
+                                            decoder_stage("A2335_D_LARGE_MATMUL_SYNC_OK", i);
+                                            memory_checkpoint("after_D_large_matmul_sync");
+                                        }
+                                        d_ok = health_probe();
+                                    }
                                     if (d_ok && std::strcmp(node->name,"a2814_res_mm_0")==0) matmul_oracle(node,"D",i);
                             if (d_ok && n_frames > 256) d_ok = f_seam_gate(node,i);
                              if (d_ok) col2im_oracle(node,"D",i);
