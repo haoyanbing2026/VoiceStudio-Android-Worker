@@ -36,6 +36,19 @@ class P3HealthService : Service() {
     private var production = true
     private var recoveryScheduled = false
     private var coldStartScheduled = false
+    private var restartWakeLock: PowerManager.WakeLock? = null
+
+    private fun releaseRestartWakeLock() {
+        restartWakeLock?.let { if (it.isHeld) it.release() }
+        restartWakeLock = null
+    }
+
+    private fun holdRestartWakeLock(delayMs: Long) {
+        releaseRestartWakeLock()
+        restartWakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceStudio:PendingProcessRestart")
+            .apply { setReferenceCounted(false); acquire(delayMs + 5000L) }
+    }
     private val coldStartRestart = Runnable {
         coldStartScheduled = false
         if (!stopping && resident == null && coldStartRequired &&
@@ -43,6 +56,7 @@ class P3HealthService : Service() {
             recordRecovery("COLD_START_PROCESS_RESTART_REQUESTED")
             android.os.Process.killProcess(android.os.Process.myPid())
         }
+        releaseRestartWakeLock()
     }
     private val recoveryRestart = Runnable {
         recoveryScheduled = false
@@ -53,6 +67,7 @@ class P3HealthService : Service() {
             // stopSelf: the system owns recreation of the dead service process.
             android.os.Process.killProcess(android.os.Process.myPid())
         }
+        releaseRestartWakeLock()
     }
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
@@ -96,6 +111,7 @@ class P3HealthService : Service() {
             coldStartRequired = true
             handler.removeCallbacks(coldStartRestart)
             coldStartScheduled = false
+            releaseRestartWakeLock()
             recordRecovery("WORKER_USER_STOP_REQUESTED")
             recordPowerSnapshot("POWER_AT_WORKER_STOP")
             P3WorkerSettings.setEnabled(this, false)
@@ -253,7 +269,7 @@ class P3HealthService : Service() {
             coldStartRequired = false
             return false
         }
-        if (coldStartScheduled) return true
+        if (coldStartScheduled || recoveryScheduled) return true
         check(resident == null)
         ensureForeground()
         handler.removeCallbacks(reconnect)
@@ -262,11 +278,15 @@ class P3HealthService : Service() {
         startedAt = 0L
         recordRecovery("COLD_START_PROCESS_RESTART_SCHEDULED", 1000L)
         renderResident()
+        holdRestartWakeLock(1000L)
         handler.postDelayed(coldStartRestart, 1000L)
         return true
     }
 
     private fun quarantineResident() {
+        handler.removeCallbacks(coldStartRestart)
+        if (coldStartScheduled) releaseRestartWakeLock()
+        coldStartScheduled = false
         handler.removeCallbacks(reconnect)
         handler.removeCallbacks(tick)
         resident?.requestStop()
@@ -328,6 +348,7 @@ class P3HealthService : Service() {
         recordRecovery("PROCESS_RESTART_SCHEDULED", delay)
         detail = "RECOVERING_PROCESS"
         renderResident()
+        holdRestartWakeLock(delay)
         handler.postDelayed(recoveryRestart, delay)
     }
 
@@ -501,6 +522,7 @@ class P3HealthService : Service() {
     private fun stopWorker() {
         handler.removeCallbacks(coldStartRestart)
         coldStartScheduled = false
+        releaseRestartWakeLock()
         handler.removeCallbacks(recoveryRestart)
         recoveryScheduled = false
         stopping = true
@@ -517,6 +539,7 @@ class P3HealthService : Service() {
     private fun shutdown() {
         handler.removeCallbacks(coldStartRestart)
         coldStartScheduled = false
+        releaseRestartWakeLock()
         handler.removeCallbacks(recoveryRestart)
         recoveryScheduled = false
         handler.removeCallbacks(tick)
