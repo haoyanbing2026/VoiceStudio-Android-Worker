@@ -103,8 +103,15 @@ internal class P3ResidentRuntime(
 
     private fun markLost(value: String) {
         if (value.contains("DeviceLost", true) || value.contains("VK_ERROR_DEVICE_LOST", true)) {
+            val firstLoss = !processPoisoned
             poisoned = true
             processPoisoned = true
+            if (firstLoss) runCatching {
+                diagnosticJournal.append(JSONObject()
+                    .put("timestamp_epoch_ms", System.currentTimeMillis())
+                    .put("event", "VULKAN_DEVICE_LOST_QUARANTINE")
+                    .put("process_id", android.os.Process.myPid()))
+            }
         }
     }
 
@@ -224,6 +231,8 @@ internal class P3ResidentRuntime(
             "VOICESTUDIO_P3_INDEPENDENT_PREDICTOR" to "1")
         val previous = policy.keys.associateWith { Os.getenv(it) }
         try {
+            // Capture native warnings during model loading and prompt extraction too.
+            Os.setenv("VOICESTUDIO_DECODER_TRACE", trace.absolutePath, true)
             val native = load()
             val prompt = prompt(native, request)
             policy.forEach { (key, value) -> Os.setenv(key, value, true) }
