@@ -3,7 +3,7 @@ name: Android A2 Diagnostic Build
 
 on:
   push:
-    branches: [android-a2.31-p3, feature/a2-diagnostics-export]
+    branches: [android-a2.31-p3, feature/a2-diagnostics-export, fix/a2.33.4-device-loss]
     paths:
       - 'app/**'
       - 'tools/check_predictor_audit.py'
@@ -38,7 +38,7 @@ jobs:
           EVENT_REF: ${{ github.ref }}
         run: |
           case "$EVENT_REF" in
-            refs/heads/android-a2.31-p3|refs/heads/feature/a2-diagnostics-export) ;;
+            refs/heads/android-a2.31-p3|refs/heads/feature/a2-diagnostics-export|refs/heads/fix/a2.33.4-device-loss) ;;
             *) echo "::error::Untrusted Android build ref: $EVENT_REF"; exit 1 ;;
           esac
           test "$REQUESTED_REF" = "${EVENT_REF#refs/heads/}"
