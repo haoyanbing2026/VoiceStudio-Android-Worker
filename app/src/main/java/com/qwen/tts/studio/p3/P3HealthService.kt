@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.net.wifi.WifiManager
 import androidx.core.content.ContextCompat
 import com.qwen.tts.android.MainActivity
+import com.qwen.tts.android.P3ResidentRuntime
 import java.io.File
 
 /** User-visible, persistent Android production Worker. */
@@ -33,6 +34,41 @@ class P3HealthService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var bootRestoreRequested = false
     private var production = true
+    private var recoveryScheduled = false
+    private var coldStartScheduled = false
+    private var restartWakeLock: PowerManager.WakeLock? = null
+
+    private fun releaseRestartWakeLock() {
+        restartWakeLock?.let { if (it.isHeld) it.release() }
+        restartWakeLock = null
+    }
+
+    private fun holdRestartWakeLock(delayMs: Long) {
+        releaseRestartWakeLock()
+        restartWakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VoiceStudio:PendingProcessRestart")
+            .apply { setReferenceCounted(false); acquire(delayMs + 5000L) }
+    }
+    private val coldStartRestart = Runnable {
+        coldStartScheduled = false
+        if (!stopping && resident == null && coldStartRequired &&
+            P3WorkerSettings.load(this).enabled) {
+            recordRecovery("COLD_START_PROCESS_RESTART_REQUESTED")
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        releaseRestartWakeLock()
+    }
+    private val recoveryRestart = Runnable {
+        recoveryScheduled = false
+        if (!stopping && resident == null && P3ResidentRuntime.requiresProcessRestart() &&
+            P3WorkerSettings.load(this).enabled) {
+            recordRecovery("PROCESS_RESTART_REQUESTED")
+            // Keep the started sticky service registered with Android. Do not call
+            // stopSelf: the system owns recreation of the dead service process.
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        releaseRestartWakeLock()
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -42,7 +78,9 @@ class P3HealthService : Service() {
         }
     }
     private val reconnect: Runnable = Runnable {
-        if (stopping || !P3WorkerSettings.load(this).enabled) {
+        if (P3ResidentRuntime.requiresProcessRestart() && !stopping) {
+            quarantineResident()
+        } else if (stopping || !P3WorkerSettings.load(this).enabled) {
             stopSelf()
         } else {
             runCatching { startProduction(P3WorkerSettings.load(this)) }
@@ -70,8 +108,16 @@ class P3HealthService : Service() {
             recordBootRestore("SERVICE_STARTED", "")
         }
         if (intent?.action == ACTION_STOP) {
+            coldStartRequired = true
+            handler.removeCallbacks(coldStartRestart)
+            coldStartScheduled = false
+            releaseRestartWakeLock()
+            recordRecovery("WORKER_USER_STOP_REQUESTED")
+            recordPowerSnapshot("POWER_AT_WORKER_STOP")
             P3WorkerSettings.setEnabled(this, false)
             stopping = true
+            handler.removeCallbacks(recoveryRestart)
+            recoveryScheduled = false
             handler.removeCallbacks(reconnect)
             resident?.requestStop()
             if (resident == null) stopSelf()
@@ -105,6 +151,15 @@ class P3HealthService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // A rapid stop/start must wait for the old session to drain first.
+        if (stopping && resident != null) return START_STICKY
+        stopping = false
+        if (P3ResidentRuntime.requiresProcessRestart()) {
+            ensureForeground()
+            quarantineResident()
+            return START_STICKY
+        }
+        if (resident == null && prepareColdStart()) return START_STICKY
         if (resident == null) {
             stopping = false
             runCatching { startProduction(config) }.onFailure {
@@ -151,6 +206,7 @@ class P3HealthService : Service() {
         ensureForeground()
         acquireCpuLock()
         acquireWifiLock()
+        recordPowerSnapshot("POWER_AT_SESSION_START")
         nodeId = client.nodeId
         production = profile.production
         retryCount = 0
@@ -170,9 +226,16 @@ class P3HealthService : Service() {
                 handler.post {
                     if (resident === session) {
                         resident = null
-                        if (stopping || !P3WorkerSettings.load(this).enabled) {
+                        if (!P3WorkerSettings.load(this).enabled) {
                             stopping = false
                             stopSelf()
+                        } else if (stopping) {
+                            // User re-enabled while graceful stop was in progress.
+                            stopping = false
+                            if (P3ResidentRuntime.requiresProcessRestart()) quarantineResident()
+                            else if (!prepareColdStart()) handler.post(reconnect)
+                        } else if (P3ResidentRuntime.requiresProcessRestart()) {
+                            quarantineResident()
                         } else {
                             detail = "RETRYING"
                             lastError = if (lastError.isBlank()) "Worker loop restarted" else lastError
@@ -197,6 +260,96 @@ class P3HealthService : Service() {
             handler.removeCallbacks(tick)
             throw e
         }
+    }
+
+    /** Only explicit stop/start requests use this path; network retries do not. */
+    private fun prepareColdStart(): Boolean {
+        if (!coldStartRequired) return false
+        if (!P3ResidentRuntime.hasUsedNativeEnvironment()) {
+            coldStartRequired = false
+            return false
+        }
+        if (coldStartScheduled || recoveryScheduled) return true
+        check(resident == null)
+        ensureForeground()
+        handler.removeCallbacks(reconnect)
+        coldStartScheduled = true
+        detail = "COLD_START"
+        startedAt = 0L
+        recordRecovery("COLD_START_PROCESS_RESTART_SCHEDULED", 1000L)
+        renderResident()
+        holdRestartWakeLock(1000L)
+        handler.postDelayed(coldStartRestart, 1000L)
+        return true
+    }
+
+    private fun quarantineResident() {
+        handler.removeCallbacks(coldStartRestart)
+        if (coldStartScheduled) releaseRestartWakeLock()
+        coldStartScheduled = false
+        handler.removeCallbacks(reconnect)
+        handler.removeCallbacks(tick)
+        resident?.requestStop()
+        startedAt = 0L
+        detail = "RESTART_REQUIRED"
+        recordPowerSnapshot("POWER_AT_QUARANTINE")
+        lastError = "Vulkan DeviceLost; process restart required"
+        cpuLock?.let { if (it.isHeld) it.release() }
+        cpuLock = null
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
+        renderResident()
+        if (resident == null) scheduleProcessRecovery()
+    }
+
+    private fun recordPowerSnapshot(event: String) {
+        // Android public APIs do not expose every OEM performance-mode setting.
+        runCatching {
+            val power = getSystemService(PowerManager::class.java)
+            val battery = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val record = org.json.JSONObject()
+                .put("timestamp_epoch_ms", System.currentTimeMillis())
+                .put("event", event)
+                .put("process_id", android.os.Process.myPid())
+                .put("power_save", power.isPowerSaveMode)
+                .put("device_idle", power.isDeviceIdleMode)
+                .put("interactive", power.isInteractive)
+            if (android.os.Build.VERSION.SDK_INT >= 29)
+                record.put("thermal_status", power.currentThermalStatus)
+            battery?.let {
+                val temperature = it.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                if (temperature != Int.MIN_VALUE) record.put("battery_temperature_c", temperature / 10.0)
+                record.put("charging_source", it.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0))
+            }
+            P3DiagnosticJournal(File(filesDir, "p3-diagnostics")).append(record)
+        }
+    }
+
+    private fun recordRecovery(event: String, delayMs: Long = 0L) {
+        P3DiagnosticJournal(File(filesDir, "p3-diagnostics")).append(
+            org.json.JSONObject().put("timestamp_epoch_ms", System.currentTimeMillis())
+                .put("event", event).put("delay_ms", delayMs)
+                .put("process_id", android.os.Process.myPid()))
+    }
+
+    private fun scheduleProcessRecovery() {
+        if (recoveryScheduled || stopping || !P3WorkerSettings.load(this).enabled) return
+        val prefs = getSharedPreferences("p3_worker_recovery", MODE_PRIVATE)
+        val previous = prefs.getString("restart_history", "").orEmpty()
+            .split(',').mapNotNull { it.toLongOrNull() }
+        val decision = P3RecoveryPolicy.decide(System.currentTimeMillis(), previous)
+        val delay = decision.delayMs
+        if (delay == null || !prefs.edit().putString("restart_history",
+                decision.timestamps.joinToString(",")).commit()) {
+            recordRecovery("PROCESS_RESTART_BLOCKED")
+            return
+        }
+        recoveryScheduled = true
+        recordRecovery("PROCESS_RESTART_SCHEDULED", delay)
+        detail = "RECOVERING_PROCESS"
+        renderResident()
+        holdRestartWakeLock(delay)
+        handler.postDelayed(recoveryRestart, delay)
     }
 
     private fun ensureForeground() {
@@ -258,6 +411,7 @@ class P3HealthService : Service() {
         }
         when {
             event == "REFERENCE" -> {
+                recordPowerSnapshot("POWER_AT_TASK_START")
                 startedAt = android.os.SystemClock.elapsedRealtime()
                 frames = 0
                 budget = 0
@@ -335,6 +489,9 @@ class P3HealthService : Service() {
             "UPLOADING" -> "正在回传 WAV"
             "STOPPING" -> "正在停止"
             "FAILED" -> "任务异常 · $lastError"
+            "RESTART_REQUIRED" -> "GPU设备异常 · 请重启应用进程"
+            "RECOVERING_PROCESS" -> "GPU设备异常 · 正在恢复进程"
+            "COLD_START" -> "正在刷新原生引擎环境"
             else -> "正在连接总控"
         }
         val open = PendingIntent.getActivity(
@@ -363,6 +520,11 @@ class P3HealthService : Service() {
     }
 
     private fun stopWorker() {
+        handler.removeCallbacks(coldStartRestart)
+        coldStartScheduled = false
+        releaseRestartWakeLock()
+        handler.removeCallbacks(recoveryRestart)
+        recoveryScheduled = false
         stopping = true
         handler.removeCallbacks(reconnect)
         resident?.requestStop()
@@ -375,6 +537,11 @@ class P3HealthService : Service() {
     }
 
     private fun shutdown() {
+        handler.removeCallbacks(coldStartRestart)
+        coldStartScheduled = false
+        releaseRestartWakeLock()
+        handler.removeCallbacks(recoveryRestart)
+        recoveryScheduled = false
         handler.removeCallbacks(tick)
         handler.removeCallbacks(reconnect)
         resident?.requestStop()
@@ -394,6 +561,8 @@ class P3HealthService : Service() {
     }
 
     companion object {
+        // Process-local only: a new process is already a cold start.
+        private var coldStartRequired = false
         const val ACTION_PRODUCTION_START = "com.voicestudio.p3.PRODUCTION_START"
         const val ACTION_RESTORE = "com.voicestudio.p3.RESTORE"
         const val ACTION_STOP = "com.voicestudio.p3.STOP"

@@ -3,11 +3,25 @@ name: A2 Reference WAV Regression
 on:
   push:
     branches:
-      - fix/a2.33.3-reference-pcm24
+      - feature/a2-diagnostics-export
+      - fix/a2.33.4-device-loss
+      - fix/a2.33.5-lifecycle
     paths:
       - 'app/src/main/java/com/qwen/tts/android/P3ReferenceWavNormalizer.kt'
       - 'app/src/main/java/com/qwen/tts/android/P3ResidentRuntime.kt'
       - 'app/src/test/java/com/qwen/tts/android/P3ReferenceWavNormalizerTest.kt'
+      - 'app/src/test/java/com/qwen/tts/android/P3DiagnosticJournalTest.kt'
+      - 'app/src/main/java/com/qwen/tts/android/MainActivity.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3TaskRunner.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3ResidentSession.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt'
+      - 'app/src/main/cpp/**'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3HealthService.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticLoop.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3RecoveryPolicy.kt'
+      - 'app/src/test/java/com/qwen/tts/studio/p3/P3RecoveryPolicyTest.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticJournal.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticsExporter.kt'
       - 'app/build.gradle.kts'
       - 'gradle/**'
       - 'gradlew'
@@ -22,6 +36,18 @@ on:
       - 'app/src/main/java/com/qwen/tts/android/P3ReferenceWavNormalizer.kt'
       - 'app/src/main/java/com/qwen/tts/android/P3ResidentRuntime.kt'
       - 'app/src/test/java/com/qwen/tts/android/P3ReferenceWavNormalizerTest.kt'
+      - 'app/src/test/java/com/qwen/tts/android/P3DiagnosticJournalTest.kt'
+      - 'app/src/main/java/com/qwen/tts/android/MainActivity.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3TaskRunner.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3ResidentSession.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/engine/QwenEngine.kt'
+      - 'app/src/main/cpp/**'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3HealthService.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticLoop.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3RecoveryPolicy.kt'
+      - 'app/src/test/java/com/qwen/tts/studio/p3/P3RecoveryPolicyTest.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticJournal.kt'
+      - 'app/src/main/java/com/qwen/tts/studio/p3/P3DiagnosticsExporter.kt'
       - 'app/build.gradle.kts'
       - 'gradle/**'
       - 'gradlew'

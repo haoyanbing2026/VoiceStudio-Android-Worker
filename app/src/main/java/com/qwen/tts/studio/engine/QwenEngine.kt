@@ -103,6 +103,9 @@ class QwenEngine : AutoCloseable {
 
     fun getCompiledBackendMask(): Int = nativeGetCompiledBackendMask()
 
+    fun probeVulkan(): String = nativeProbeVulkan()
+    private external fun nativeProbeVulkan(): String
+
     fun setCpuThreads(nThreads: Int): Boolean = nativeSetCpuThreads(nThreads)
 
     fun getCpuThreads(): Int = nativeGetCpuThreads()
