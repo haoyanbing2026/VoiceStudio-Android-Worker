@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.net.wifi.WifiManager
 import androidx.core.content.ContextCompat
 import com.qwen.tts.android.MainActivity
+import com.qwen.tts.android.P3ResidentRuntime
 import java.io.File
 
 /** User-visible, persistent Android production Worker. */
@@ -42,7 +43,9 @@ class P3HealthService : Service() {
         }
     }
     private val reconnect: Runnable = Runnable {
-        if (stopping || !P3WorkerSettings.load(this).enabled) {
+        if (P3ResidentRuntime.requiresProcessRestart() && !stopping) {
+            quarantineResident()
+        } else if (stopping || !P3WorkerSettings.load(this).enabled) {
             stopSelf()
         } else {
             runCatching { startProduction(P3WorkerSettings.load(this)) }
@@ -103,6 +106,11 @@ class P3HealthService : Service() {
             !config.fingerprint.matches(Regex("[0-9a-f]{64}"))) {
             P3WorkerSettings.setEnabled(this, false)
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (P3ResidentRuntime.requiresProcessRestart()) {
+            ensureForeground()
+            quarantineResident()
             return START_NOT_STICKY
         }
         if (resident == null) {
@@ -173,6 +181,8 @@ class P3HealthService : Service() {
                         if (stopping || !P3WorkerSettings.load(this).enabled) {
                             stopping = false
                             stopSelf()
+                        } else if (P3ResidentRuntime.requiresProcessRestart()) {
+                            quarantineResident()
                         } else {
                             detail = "RETRYING"
                             lastError = if (lastError.isBlank()) "Worker loop restarted" else lastError
@@ -197,6 +207,20 @@ class P3HealthService : Service() {
             handler.removeCallbacks(tick)
             throw e
         }
+    }
+
+    private fun quarantineResident() {
+        handler.removeCallbacks(reconnect)
+        handler.removeCallbacks(tick)
+        resident?.requestStop()
+        startedAt = 0L
+        detail = "RESTART_REQUIRED"
+        lastError = "Vulkan DeviceLost; process restart required"
+        cpuLock?.let { if (it.isHeld) it.release() }
+        cpuLock = null
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
+        renderResident()
     }
 
     private fun ensureForeground() {
@@ -335,6 +359,7 @@ class P3HealthService : Service() {
             "UPLOADING" -> "正在回传 WAV"
             "STOPPING" -> "正在停止"
             "FAILED" -> "任务异常 · $lastError"
+            "RESTART_REQUIRED" -> "GPU设备异常 · 请重启应用进程"
             else -> "正在连接总控"
         }
         val open = PendingIntent.getActivity(
