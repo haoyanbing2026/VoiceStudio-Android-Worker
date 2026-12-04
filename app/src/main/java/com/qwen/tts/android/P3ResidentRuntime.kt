@@ -101,6 +101,7 @@ internal class P3ResidentRuntime(
                 native.getLastError() ?: "Native model load failed"
             }
             native.setProgressCallback { frames, max -> runCatching { onProgress(frames, max) }; Unit }
+            nativeEnvironmentUsed = true
             recordLifecycle("NATIVE_ENGINE_LOAD_COMPLETE")
             return native
         } catch (e: Exception) {
@@ -275,6 +276,7 @@ internal class P3ResidentRuntime(
                     native.close()
                     recordLifecycle("NATIVE_ENGINE_CLOSE_COMPLETE")
                 } catch (e: Exception) {
+                    processPoisoned = true
                     recordLifecycle("NATIVE_ENGINE_CLOSE_FAILED")
                     throw e
                 } finally { engine = null }
@@ -287,6 +289,9 @@ internal class P3ResidentRuntime(
 
     companion object {
         @Volatile private var processPoisoned = false
+        @Volatile private var nativeEnvironmentUsed = false
         fun requiresProcessRestart(): Boolean = processPoisoned
+        // A clean native close does not necessarily discard driver-level process caches.
+        fun hasUsedNativeEnvironment(): Boolean = nativeEnvironmentUsed
     }
 }
