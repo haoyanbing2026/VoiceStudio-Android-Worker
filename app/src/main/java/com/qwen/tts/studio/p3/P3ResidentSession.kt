@@ -25,6 +25,7 @@ internal class P3ResidentSession(
     @Volatile private var loop: P3WorkerLoop? = null
 
     fun start() {
+        check(!P3ResidentRuntime.requiresProcessRestart()) { "Vulkan DeviceLost; process restart required" }
         check(started.compareAndSet(false, true)) { "Session already started" }
         check(processOwner.compareAndSet(false, true)) { "Resident engine already owned" }
         try {
@@ -32,6 +33,7 @@ internal class P3ResidentSession(
                 var runtime: P3ResidentRuntime? = null
                 try {
                     if (stop.get()) return@execute
+                    check(!P3ResidentRuntime.requiresProcessRestart()) { "Vulkan DeviceLost; process restart required" }
                     require(profile.backend == "android_gguf") { "Invalid Android backend" }
                     val owned = P3ResidentRuntime(app, modelDir, talkerName, tokenizerName,
                         profile.modelFingerprint, onProgress = { frames, max -> onEvent("progress:$frames:$max") })
