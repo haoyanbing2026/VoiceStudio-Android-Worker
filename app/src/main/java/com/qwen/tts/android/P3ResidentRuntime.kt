@@ -234,6 +234,8 @@ internal class P3ResidentRuntime(
             return P3TaskRunner.Output(result, native.getIclTermination(), native.getP3SamplingEvidence())
         } catch (e: Exception) {
             markLost(e.message.orEmpty())
+            // Native exceptions may report device loss only in the stage trace.
+            runCatching { trace.useLines { lines -> lines.forEach { markLost(it) } } }
             throw e
         } finally {
             previous.forEach { (key, value) ->
@@ -252,5 +254,6 @@ internal class P3ResidentRuntime(
 
     companion object {
         @Volatile private var processPoisoned = false
+        fun requiresProcessRestart(): Boolean = processPoisoned
     }
 }
